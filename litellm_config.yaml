@@ -1,3 +1,4 @@
+yaml
 model_list:
   - model_name: gpt-4o
     litellm_params:
