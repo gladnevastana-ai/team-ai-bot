@@ -1,3 +1,4 @@
+bash
 #!/bin/bash
 
 sed -i "s/\${CLOUDFLARE_ACCOUNT_ID}/$CLOUDFLARE_ACCOUNT_ID/g" /app/litellm_config.yaml
