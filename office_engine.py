@@ -1,0 +1,126 @@
+"""Bounded Office processing, no execution of model-generated code."""
+import csv, io, json, zipfile, re
+from pathlib import Path
+MAX_FILE=5*1024*1024
+EXTS={'.xlsx','.csv','.docx','.pptx','.pdf','.txt'}
+def validate(path):
+    p=Path(path); ext=p.suffix.lower()
+    if ext not in EXTS or p.stat().st_size>MAX_FILE: raise ValueError('Неподдерживаемый формат или файл больше 5 МБ')
+    if ext in {'.xlsx','.docx','.pptx'}:
+        with zipfile.ZipFile(p) as z:
+            entries=z.infolist()
+            if len(entries)>1500 or sum(x.file_size for x in entries)>30*1024*1024: raise ValueError('Слишком большой распакованный документ')
+            if any('vbaproject' in x.filename.lower() or x.flag_bits&1 for x in entries): raise ValueError('Макросы и зашифрованные файлы запрещены')
+            if any('externallinks/' in x.filename.lower() or '/embeddings/' in x.filename.lower() for x in entries): raise ValueError('Внешние связи и встроенные объекты не поддерживаются')
+    return ext
+
+def extract(path):
+    ext=validate(path); out=[]
+    if ext=='.xlsx':
+        from openpyxl import load_workbook
+        w=load_workbook(path,read_only=True,data_only=False,keep_links=False)
+        try:
+            for s in w.worksheets[:20]:
+                out.append('Лист: '+s.title)
+                for i,row in enumerate(s.iter_rows(max_row=min(s.max_row or 1,200),max_col=min(s.max_column or 1,40),values_only=True),1):
+                    out.append(str(i)+': '+ ' | '.join(str(v or '')[:300] if v is None or v=='' else str(v)[:300] for v in row))
+                    if sum(map(len,out))>18000: break
+                if sum(map(len,out))>18000: break
+        finally:w.close()
+    elif ext=='.docx':
+        from docx import Document
+        d=Document(path); out=[p.text for p in d.paragraphs[:500]]
+        for t in d.tables[:20]:
+            out.extend(' | '.join(c.text for c in r.cells) for r in t.rows[:100])
+    elif ext=='.pptx':
+        from pptx import Presentation
+        for i,s in enumerate(Presentation(path).slides):
+            if i>=40:break
+            out.append(f'Слайд {i+1}')
+            out.extend(sh.text for sh in s.shapes if sh.has_text_frame)
+    elif ext=='.pdf':
+        from pypdf import PdfReader
+        r=PdfReader(path)
+        if r.is_encrypted:raise ValueError('PDF защищён паролем')
+        out=[f'Страница {i+1}: '+(p.extract_text() or '') for i,p in enumerate(r.pages[:20])]
+    else:
+        return Path(path).read_bytes()[:24000].decode('utf-8-sig',errors='replace')[:18000]
+    return '\n'.join(out)[:18000] or 'Текст не извлечён; OCR не поддерживается.'
+
+def scalar(v, formulas=False):
+    if v is None or type(v) in (bool,int,float):return v
+    if not isinstance(v,str) or len(v)>4000:raise ValueError('Некорректное значение ячейки')
+    if v.startswith(('=','+','-','@')):
+        if formulas and v.startswith('='):
+            if not re.fullmatch(r'=[A-Za-z0-9_.$,:()+*/%^<>= -]{1,250}',v) or re.search(r'\b(WEBSERVICE|HYPERLINK|RTD|DDE|INDIRECT|CALL|REGISTER|IMAGE|IMPORT\w*)\s*\(',v,re.I):raise ValueError('Недопустимая формула')
+            funcs=re.findall(r'([A-Za-z_][A-Za-z0-9_.]*)\s*\(',v)
+            if any(f.upper() not in {'SUM','AVERAGE','MIN','MAX','COUNT','COUNTA','IF','ROUND','SUMIF','COUNTIF','ABS','AND','OR','IFERROR','ROUNDUP','ROUNDDOWN'} for f in funcs):raise ValueError('Функция Excel не поддерживается')
+            return v
+        return "'"+v
+    return v
+
+def rows(value):
+    if not isinstance(value,list) or len(value)>500:raise ValueError('Максимум 500 строк')
+    if any(not isinstance(r,list) or len(r)>40 for r in value):raise ValueError('Максимум 40 столбцов')
+    return value
+
+def build(ext,plan,target,source=None):
+    if not isinstance(plan,dict):raise ValueError('Некорректный план')
+    if source and validate(source)!=ext:raise ValueError('Формат исходника не совпадает')
+    if ext=='.xlsx':
+        from openpyxl import Workbook,load_workbook
+        from openpyxl.styles import Font,PatternFill
+        from openpyxl.chart import BarChart,LineChart,Reference
+        w=load_workbook(source,keep_links=False) if source else Workbook()
+        if source and (len(w.worksheets)>20 or sum(s.max_row*s.max_column for s in w.worksheets)>100000):raise ValueError('Таблица слишком велика для редактирования')
+        if not source:
+            sheets=plan.get('sheets',[])
+            if not isinstance(sheets,list) or not 1<=len(sheets)<=10:raise ValueError('Нужно от 1 до 10 листов')
+            w.remove(w.active)
+            for item in sheets:
+                s=w.create_sheet(str(item['name'])[:31]); rr=rows(item['rows'])
+                for row in rr:s.append([scalar(v,True) for v in row])
+                if rr:
+                    for c in s[1]:c.font=Font(bold=True,color='FFFFFF');c.fill=PatternFill('solid',fgColor='24476A')
+                    s.freeze_panes='A2';s.auto_filter.ref=s.dimensions
+                    for col in s.columns:s.column_dimensions[col[0].column_letter].width=min(45,max(12,max(len(str(c.value or '')) for c in col)+2))
+        edits=plan.get('edits',[])
+        if not isinstance(edits,list) or len(edits)>500:raise ValueError('Максимум 500 изменений')
+        for e in edits:
+            s=w[e['sheet']]; cell=e['cell'].upper()
+            if not re.fullmatch(r'[A-Z]{1,2}[1-9][0-9]{0,3}',cell):raise ValueError('Адрес вне диапазона')
+            s[cell]=scalar(e['value'],True)
+        charts=plan.get('charts',[])
+        if not isinstance(charts,list) or len(charts)>5:raise ValueError('Максимум 5 диаграмм')
+        for c in charts:
+            s=w[c['sheet']]; end=int(c['end_row']); col=int(c.get('value_col',2))
+            if not 2<=end<=500 or not 2<=col<=40 or c.get('type') not in ('bar','line'):raise ValueError('Некорректная диаграмма')
+            ch=BarChart() if c['type']=='bar' else LineChart();ch.title=str(c.get('title','Диаграмма'))[:100];ch.add_data(Reference(s,min_col=col,min_row=1,max_row=end),titles_from_data=True);ch.set_categories(Reference(s,min_col=1,min_row=2,max_row=end));s.add_chart(ch,'H'+str(2+16*len(s._charts)))
+        w.save(target);w.close()
+    elif ext=='.docx':
+        from docx import Document
+        d=Document(source) if source else Document()
+        if not source:d.add_heading(str(plan.get('title','Документ'))[:200],0)
+        for e in plan.get('replacements',[])[:100]:
+            i=int(e['index']); d.paragraphs[i].text=str(e['text'])[:4000]
+        for p in plan.get('paragraphs',[])[:200]:d.add_paragraph(str(p)[:4000])
+        d.save(target)
+    elif ext=='.pptx':
+        from pptx import Presentation
+        p=Presentation(source) if source else Presentation()
+        for s in plan.get('slides',[])[:20]:
+            slide=p.slides.add_slide(p.slide_layouts[1]);slide.shapes.title.text=str(s['title'])[:200];slide.placeholders[1].text='\n'.join(str(x)[:500] for x in s.get('bullets',[])[:8])
+        p.save(target)
+    elif ext=='.csv':
+        with open(target,'w',encoding='utf-8-sig',newline='') as f:csv.writer(f,delimiter=';').writerows([[scalar(v) for v in r] for r in rows(plan['rows'])])
+    elif ext=='.pdf':
+        from reportlab.platypus import SimpleDocTemplate,Paragraph,Spacer
+        from reportlab.lib.styles import getSampleStyleSheet
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
+        from xml.sax.saxutils import escape
+        pdfmetrics.registerFont(TTFont('TBMDejaVu','/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'))
+        st=getSampleStyleSheet()['Normal'];st.fontName='TBMDejaVu';st.fontSize=11;st.leading=15
+        SimpleDocTemplate(str(target)).build([Paragraph(escape(str(x)[:4000]),st) for x in [plan.get('title','Отчёт'),*plan.get('paragraphs',[])[:200]]])
+    else:raise ValueError('Формат создания не поддерживается')
+    if Path(target).stat().st_size>8*1024*1024:raise ValueError('Результат больше 8 МБ')

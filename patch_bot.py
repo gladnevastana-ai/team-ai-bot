@@ -42,3 +42,12 @@ def provider(s):
 edit('handlers/onboarding.py', onboarding)
 edit('handlers/common.py', common)
 edit('providers/openai_provider.py', provider)
+
+def professional(s):
+    tree=ast.parse(s); lines=s.splitlines(keepends=True); pos=0
+    for n in tree.body:
+        if isinstance(n,ast.Expr) and isinstance(n.value,ast.Constant) and isinstance(n.value.value,str) or isinstance(n,ast.ImportFrom) and n.module=='__future__':pos=n.end_lineno
+        else:break
+    lines.insert(pos,'\nimport tbm_pro\ntbm_pro.install()\n')
+    return ''.join(lines)
+edit('main.py',professional)
