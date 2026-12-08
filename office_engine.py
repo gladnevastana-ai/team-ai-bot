@@ -21,11 +21,16 @@ def extract(path):
         w=load_workbook(path,read_only=True,data_only=False,keep_links=False)
         try:
             for s in w.worksheets[:20]:
+                s.reset_dimensions()
                 out.append('Лист: '+s.title)
-                for i,row in enumerate(s.iter_rows(max_row=min(s.max_row or 1,200),max_col=min(s.max_column or 1,40),values_only=True),1):
-                    out.append(str(i)+': '+ ' | '.join(str(v or '')[:300] if v is None or v=='' else str(v)[:300] for v in row))
-                    if sum(map(len,out))>18000: break
-                if sum(map(len,out))>18000: break
+                for i,row in enumerate(s.iter_rows(max_row=500,max_col=80,values_only=True),1):
+                    vals=list(row)
+                    while vals and vals[-1] is None: vals.pop()
+                    if not vals or all(v is None for v in vals): continue
+                    out.append(str(i)+': '+ ' | '.join('' if v is None else str(v)[:300] for v in vals))
+                    if sum(map(len,out))>24000: break
+                if sum(map(len,out))>24000: break
+            out.append('Ограничение выборки: до 20 листов, 500 строк и 80 столбцов на лист; до 24000 символов. Формулы показаны без пересчёта.')
         finally:w.close()
     elif ext=='.docx':
         from docx import Document
@@ -45,7 +50,7 @@ def extract(path):
         out=[f'Страница {i+1}: '+(p.extract_text() or '') for i,p in enumerate(r.pages[:20])]
     else:
         return Path(path).read_bytes()[:24000].decode('utf-8-sig',errors='replace')[:18000]
-    return '\n'.join(out)[:18000] or 'Текст не извлечён; OCR не поддерживается.'
+    return '\n'.join(out)[:24000] or 'Текст не извлечён; OCR не поддерживается.'
 
 def scalar(v, formulas=False):
     if v is None or type(v) in (bool,int,float):return v
