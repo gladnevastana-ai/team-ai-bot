@@ -12,6 +12,6 @@ RUN pip install --no-cache-dir -r /app/bot/requirements.txt
 
 COPY litellm_config.yaml /app/litellm_config.yaml
 COPY start.sh /app/start.sh
-RUN chmod +x /app/start.sh
+RUN sed -i 's/\r$//' /app/start.sh && chmod +x /app/start.sh
 
-CMD ["/app/start.sh"]
+CMD ["bash", "/app/start.sh"]
