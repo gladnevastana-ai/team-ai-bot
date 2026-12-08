@@ -24,7 +24,7 @@ model_list:
 litellm_params:
 model: cloudflare/@cf/black-forest-labs/flux-1-schnell
 api_key: os.environ/CLOUDFLARE_API_TOKEN
-api_base: cloudflare.com{CLOUDFLARE_ACCOUNT_ID}/ai/run
+api_base: https://cloudflare.com{CLOUDFLARE_ACCOUNT_ID}/ai/run
 
 router_settings:
   routing_strategy: usage-based-routing
