@@ -69,6 +69,26 @@ def rows(value):
     if any(not isinstance(r,list) or len(r)>40 for r in value):raise ValueError('Максимум 40 столбцов')
     return value
 
+def check_xlsx_result(path,task):
+    from openpyxl import load_workbook
+    w=load_workbook(path,data_only=False)
+    try:
+        count=0; formulas=0; charts=0
+        for sheet in w:
+            count+=sum(any(c.value is not None and str(c.value).strip() for c in row) for row in sheet.iter_rows(min_row=2))
+            formulas+=sum(c.data_type=='f' for row in sheet for c in row)
+            charts+=len(sheet._charts)
+        t=task.casefold()
+        minimum=1
+        m=re.search(r'(?:из\s+)?(\d{1,3}|двух|тр[её]х|четыр[её]х|пяти|шести|семи|восьми|девяти|десяти)\s+(?:грузоперевозчик\w*|перевозчик\w*|строк\w*|запис\w*|товар\w*|компани\w*)',t)
+        if m:
+            v=m.group(1); minimum=int(v) if v.isdigit() else {'двух':2,'трех':3,'трёх':3,'четырех':4,'четырёх':4,'пяти':5,'шести':6,'семи':7,'восьми':8,'девяти':9,'десяти':10}[v]
+        if count<minimum:raise ValueError(f'Нужно минимум {minimum} заполненных строк данных, получено {count}; заголовки не считаются')
+        if re.search(r'формул',t) and not re.search(r'без\s+формул',t) and not formulas:raise ValueError('В результате отсутствуют запрошенные формулы Excel')
+        if re.search(r'диаграмм|график',t) and not re.search(r'без\s+(?:диаграмм|график)',t) and not charts:raise ValueError('В результате отсутствует запрошенная диаграмма')
+        return count,formulas,charts
+    finally:w.close()
+
 def build(ext,plan,target,source=None):
     if not isinstance(plan,dict):raise ValueError('Некорректный план')
     if source and validate(source)!=ext:raise ValueError('Формат исходника не совпадает')
