@@ -1,17 +1,8 @@
-FROM python:3.11-slim
-
+FROM python:3.12-slim
 WORKDIR /app
-
-RUN apt-get update && apt-get install -y git ffmpeg && rm -rf /var/lib/apt/lists/*
-RUN pip install --no-cache-dir 'litellm[proxy]'
-
-ENV REPO_HOST="github.com"
-ENV REPO_PATH="sudoAlireza/AnyAIChat.git"
-RUN git clone "https://${REPO_HOST}/${REPO_PATH}" /app/bot
-RUN pip install --no-cache-dir -r /app/bot/requirements.txt
-
-COPY litellm_config.yaml /app/litellm_config.yaml
-COPY start.sh /app/start.sh
-RUN sed -i 's/\r$//' /app/start.sh && chmod +x /app/start.sh
-
+RUN apt-get update && apt-get install -y --no-install-recommends git ffmpeg curl && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 https://github.com/sudoAlireza/AnyAIChat.git /app/bot
+RUN pip install --no-cache-dir -r /app/bot/requirements.txt 'litellm[proxy]'
+COPY patch_bot.py litellm_config.yaml start.sh /app/
+RUN python /app/patch_bot.py && sed -i 's/\r$//' /app/start.sh && chmod +x /app/start.sh
 CMD ["bash", "/app/start.sh"]
