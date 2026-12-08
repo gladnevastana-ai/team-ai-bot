@@ -37,7 +37,7 @@ def common(s):
 def provider(s):
     marker = 'return AsyncOpenAI(api_key=api_key)'
     assert s.count(marker) == 1
-    return s.replace(marker, 'return AsyncOpenAI(api_key=__import__("os").environ["LITELLM_MASTER_KEY"], base_url="http://127.0.0.1:4000/v1", timeout=60, max_retries=0)')
+    return s.replace(marker, 'return __import__("tbm_fast").make_client()')
 
 edit('handlers/onboarding.py', onboarding)
 edit('handlers/common.py', common)

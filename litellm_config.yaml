@@ -1,16 +1,24 @@
 model_list:
   - model_name: gpt-4o
     litellm_params:
-      model: groq/llama-3.3-70b-versatile
+      model: groq/openai/gpt-oss-20b
       api_key: os.environ/GROQ_KEY
-  - model_name: gemini-reserve
+      timeout: 15
+  - model_name: tbm-quality
     litellm_params:
-      model: gemini/gemini-2.5-flash
-      api_key: os.environ/GEMINI_KEY_1
+      model: groq/openai/gpt-oss-120b
+      api_key: os.environ/GROQ_KEY
+      timeout: 45
   - model_name: openrouter-reserve
     litellm_params:
       model: openrouter/openrouter/free
       api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 25
+  - model_name: gemini-reserve
+    litellm_params:
+      model: gemini/gemini-2.5-flash
+      api_key: os.environ/GEMINI_KEY_1
+      timeout: 25
   - model_name: whisper-1
     litellm_params:
       model: groq/whisper-large-v3
@@ -21,13 +29,17 @@ model_list:
       api_key: os.environ/CLOUDFLARE_API_TOKEN
       api_base: https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/run
 router_settings:
+  routing_strategy: simple-shuffle
   num_retries: 0
   allowed_fails: 1
   cooldown_time: 60
+  timeout: 45
   fallbacks:
-    - gpt-4o: [gemini-reserve, openrouter-reserve]
+    - gpt-4o: [tbm-quality, openrouter-reserve]
+    - tbm-quality: [gpt-4o, openrouter-reserve]
 litellm_settings:
   drop_params: true
+  num_retries: 0
   request_timeout: 45
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY

@@ -29,6 +29,8 @@ c = yaml.safe_load(p.read_text())
 models = []
 for m in c['model_list']:
     params = m['litellm_params']
+    if m['model_name'] == 'gemini-reserve' and os.getenv('TBM_ENABLE_GEMINI','false').lower() != 'true':
+        continue
     key = params['api_key'].split('/')[-1]
     if not os.getenv(key):
         continue
@@ -38,12 +40,12 @@ for m in c['model_list']:
             continue
         params['api_base'] = params['api_base'].replace('${CLOUDFLARE_ACCOUNT_ID}',account)
     models.append(m)
-# Add second Gemini deployment only if configured.
-if os.getenv('GEMINI_KEY_2'):
-    models.append({'model_name':'gemini-reserve','litellm_params':{'model':'gemini/gemini-2.5-flash','api_key':'os.environ/GEMINI_KEY_2'}})
 c['model_list'] = models
 names = {m['model_name'] for m in models}
-c['router_settings']['fallbacks'] = [{'gpt-4o':[n for n in ('gemini-reserve','openrouter-reserve') if n in names]}]
+c['router_settings']['fallbacks'] = [
+    {'gpt-4o':[n for n in ('tbm-quality','openrouter-reserve','gemini-reserve') if n in names]},
+    {'tbm-quality':[n for n in ('openrouter-reserve','gemini-reserve') if n in names]}
+]
 Path('/tmp/tbm-router.yaml').write_text(yaml.safe_dump(c))
 print('TBM routes:', ', '.join(sorted(names)), flush=True)
 PY
@@ -57,7 +59,7 @@ for i in $(seq 1 90); do
   sleep 1
 done
 [[ "$ready" == 1 ]] || { echo 'TBM router startup failed'; exit 1; }
-echo 'TBM LiteLLM ready'
+echo 'TBM 2.1 Fast — LiteLLM ready'
 cd /app/bot
 python -u main.py &
 bot_pid=$!
