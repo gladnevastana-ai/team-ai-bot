@@ -120,3 +120,33 @@ async def research_direct(task,ask=None):
     results=[x for group in groups for x in group]
     if not results:raise ValueError('Поиск не вернул доступных источников')
     return results[:12]
+
+
+async def research_wide(task,ask=None):
+    """Two waves of bounded basic searches, at most eight requests."""
+    key=os.getenv('TAVILY_API_KEY')
+    if not key:raise ValueError('Добавьте TAVILY_API_KEY в Render')
+    short=re.split(r'[,;]?\s*(?:и\s+)?(?:сравни\w*|создай|составь|подготовь|сформируй|выгрузи)\b',task,maxsplit=1,flags=re.I)[0].strip(' ,;') or task
+    short=short[:300]
+    carrier=bool(re.search(r'грузоперевоз|перевозчик',short,re.I))
+    suffixes=['',' контакты телефон',' официальный сайт условия',' тарифы цены',' каталог компаний',' поставщики предложения',' отзывы контакты',' альтернативные компании']
+    if carrier:suffixes=['',' 10 тонн 20 тонн',' собственный автопарк контакты',' тариф BYN/км',' транспортные компании 5 10 20 тонн',' каталог грузоперевозчиков',' фуры междугородние перевозки',' ИП перевозки телефон']
+    results=[]
+    async with httpx.AsyncClient(timeout=httpx.Timeout(12,connect=4)) as c:
+        async def run(suffix,exclude):
+            payload={'query':(short+suffix)[:400],'search_depth':'basic','max_results':10,'auto_parameters':False}
+            if exclude:payload['exclude_domains']=exclude
+            try:
+                r=await c.post('https://api.tavily.com/search',headers={'Authorization':'Bearer '+key},json=payload);r.raise_for_status()
+                out=[]
+                for x in r.json().get('results',[])[:10]:
+                    url=x.get('url','');u=urlsplit(url)
+                    if u.scheme in ('http','https') and u.hostname and not u.username and not u.password and len(url)<=1800:out.append({'title':str(x.get('title',''))[:200],'url':url,'content':str(x.get('content',''))[:1800]})
+                return out
+            except (httpx.HTTPError,ValueError,TypeError,AttributeError):return []
+        for wave in range(2):
+            exclude=list(dict.fromkeys(urlsplit(x['url']).hostname for x in results))[:30] if wave else []
+            groups=await asyncio.gather(*(run(s,exclude) for s in suffixes[wave*4:wave*4+4]))
+            results.extend(x for g in groups for x in g)
+    if not results:raise ValueError('Поиск не вернул доступных источников')
+    return results

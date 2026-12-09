@@ -80,7 +80,7 @@ for i in $(seq 1 90); do
   sleep 1
 done
 [[ "$ready" == 1 ]] || { echo 'TBM router startup failed'; exit 1; }
-echo 'TBM 2.7.4 Validation Fix — LiteLLM ready'
+echo 'TBM 2.7.5 Quota & Research Fix — LiteLLM ready'
 cd /app/bot
 python -u main.py &
 bot_pid=$!

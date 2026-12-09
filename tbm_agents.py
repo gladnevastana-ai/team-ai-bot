@@ -58,7 +58,7 @@ async def reviewed_project(task, ask, progress):
             if verdict['ok']: return data
             error=json.dumps(verdict,ensure_ascii=False)[:5000]
             log.info('TBM project review cycle=%s issues=%s',i+1,len(verdict['issues']))
-            await progress('Проверка отклонена: замечаний '+str(len(verdict['issues']))+'.')
+            await progress(('Проверка отклонена: замечаний '+str(len(verdict['issues']))+'.\n'+'\n'.join('• '+x[:350] for x in verdict['issues'][:4]))[:1800])
         if i==2: break
         await progress('Исправляю замечания проверяющего…')
         previous_plan=plan

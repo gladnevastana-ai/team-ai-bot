@@ -14,6 +14,15 @@ model_list:
       model: groq/openai/gpt-oss-120b
       api_key: os.environ/GROQ_KEY
       timeout: 28
+    model_info:
+      cooldown_time: 0
+  - model_name: tbm-tool-fast
+    litellm_params:
+      model: groq/openai/gpt-oss-20b
+      api_key: os.environ/GROQ_KEY
+      timeout: 28
+    model_info:
+      cooldown_time: 0
   - model_name: openrouter-reserve
     litellm_params:
       model: openrouter/openrouter/free

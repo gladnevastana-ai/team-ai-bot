@@ -7,6 +7,26 @@ log=logging.getLogger('tbm.retry')
 JOB_STATE=ContextVar('tbm_retry_job',default=None)
 PRIMARY='tbm-tool-quality'
 RESERVE='openrouter-reserve'
+FAST='tbm-tool-fast'
+
+def retry_delay(exc):
+    headers=getattr(getattr(exc,'response',None),'headers',{}) or {}
+    try:
+        v=float(headers.get('retry-after',headers.get('Retry-After','')))
+        if 0<=v<=3600:return v
+    except (ValueError,TypeError):pass
+    m=re.search(r'try again in\s+([0-9.]+)s',str(exc),re.I)
+    return float(m[1]) if m else None
+
+def schema_for(system):
+    def obj(props):return {'type':'object','properties':props,'required':list(props),'additionalProperties':False}
+    string={'type':'string'}
+    if '"rows":[{"id"' in system or 'Извлеки данные только' in system or system=='extract':
+        return obj({'rows':{'type':'array','items':obj({'id':{'type':'integer'},**{k:string for k in ('name','capacity','tariff','phone','conditions','quote')}})}})
+    if '"files"' in system:return obj({'files':{'type':'array','items':obj({'path':string,'content':string})}})
+    if '"ok"' in system and '"issues"' in system:return obj({'ok':{'type':'boolean'},'issues':{'type':'array','items':string}})
+    return None
+
 
 
 def begin_job():
@@ -24,26 +44,32 @@ async def tool_completion(make_client,text,system,structured,parse_object,profil
     reserve=bool(os.getenv('OPENROUTER_API_KEY'))
     # Compact extraction has a tighter per-batch budget than code/document generation.
     extraction=profile=='extract'
-    max_attempts=(2 if reserve else 1) if extraction else (3 if reserve else 2)
+    max_attempts=2 if extraction else (4 if reserve else 3)
     per_attempt=18 if extraction else 30
     deadline=time.monotonic()+(35 if extraction else 70)
     state=JOB_STATE.get()
     if state is None:state={'blocked':set(),'bad_outputs':{},'attempts':0,'prompt_tokens':0,'completion_tokens':0}
-    blocked=state['blocked']; route=PRIMARY; last_error=None; increased=False
+    blocked=state['blocked']; route=FAST if extraction else PRIMARY; last_error=None; increased=False; plain=False; waited=False
+    if route in blocked:
+        route=state.get('preferred',RESERVE if reserve else FAST)
+        if route in blocked:route=next((r for r in (FAST,PRIMARY,RESERVE) if r not in blocked and (r!=RESERVE or reserve)),route)
     for i in range(max_attempts):
         if route in blocked:
-            route=RESERVE if route==PRIMARY else PRIMARY
+            route=next((r for r in (FAST,PRIMARY,RESERVE) if r not in blocked and (r!=RESERVE or reserve)),route)
         if route in blocked or (route==RESERVE and not reserve):break
         reason='unknown'; content=''; usage=None; received=False; started=time.monotonic()
         try:
             async with make_client() as client:
                 params={'model':route,'messages':[{'role':'system','content':system+(' Ответ только JSON.' if structured else '')},{'role':'user','content':text}]}
-                params['max_tokens']=(3000 if increased or i else 2200) if extraction else ((6500 if structured else 4000) if increased or i else (4500 if structured else 3000))
-                if route==PRIMARY:params['reasoning_effort']='low'
+                params['max_tokens']=(3000 if increased else 2200) if extraction else ((6500 if structured else 4000) if increased else (4500 if structured else 3000))
+                if route in (PRIMARY,FAST):params['reasoning_effort']='low'
+                if 'Верни JSON {"ok"' in system:params['max_tokens']=900
                 # Explicit tool aliases have no configured proxy fallback. This override also
                 # protects against future default-fallback configuration changes.
                 params['extra_body']={'disable_fallbacks':True,'num_retries':0}
-                if structured:params['response_format']={'type':'json_object'}
+                if structured and not plain:
+                    schema=schema_for(system) if route in (PRIMARY,FAST) else None
+                    params['response_format']={'type':'json_schema','json_schema':{'name':'tbm_result','strict':True,'schema':schema}} if schema else {'type':'json_object'}
                 remaining=min(per_attempt,deadline-time.monotonic())
                 if remaining<=0:raise TimeoutError('Исчерпан бюджет времени модели')
                 state['attempts']+=1
@@ -64,6 +90,17 @@ async def tool_completion(make_client,text,system,structured,parse_object,profil
             elapsed=time.monotonic()-started
             log.warning('TBM completion attempt=%s route=%s status=%s type=%s finish=%s input_chars=%s structured=%s elapsed=%.2fs',i+1,route,status,kind,reason,len(text),structured,elapsed)
             timeouts={'APIConnectionError','APITimeoutError','ReadTimeout','ConnectError','TimeoutError'}
+            # Respect short upstream retry windows before using another route.
+            if status==429:
+                delay=retry_delay(e)
+                if delay is not None and delay<=20 and not waited and i+1<max_attempts and deadline-time.monotonic()>delay+1:
+                    waited=True;await asyncio.sleep(delay+0.6);continue
+                blocked.add(route)
+                other=next((r for r in (FAST,PRIMARY,RESERVE) if r not in blocked and (r!=RESERVE or reserve)),None)
+                if other is None:break
+                route=other;state['preferred']=other;continue
+            if status==400 and structured and not plain and i+1<max_attempts:
+                plain=True;continue
             # Authentication/quota/timeout failures are unlikely to resolve in this job.
             if status in (401,402,403,404,429) or kind in timeouts:
                 blocked.add(route)
@@ -77,7 +114,7 @@ async def tool_completion(make_client,text,system,structured,parse_object,profil
             if reason=='length' and content.strip() and route==PRIMARY and route not in blocked and not increased and elapsed<8 and not extraction:
                 increased=True
             else:
-                other=RESERVE if route==PRIMARY else PRIMARY
+                other=RESERVE if route in (PRIMARY,FAST) and reserve else (PRIMARY if route==FAST else FAST if route==RESERVE else RESERVE)
                 if other not in blocked and (other!=RESERVE or reserve):route=other
                 elif route in blocked:break
                 increased=True
