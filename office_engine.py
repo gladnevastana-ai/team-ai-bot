@@ -23,14 +23,14 @@ def extract(path):
             for s in w.worksheets[:20]:
                 s.reset_dimensions()
                 out.append('Лист: '+s.title)
-                for i,row in enumerate(s.iter_rows(max_row=500,max_col=80,values_only=True),1):
+                for i,row in enumerate(s.iter_rows(max_row=2000,max_col=80,values_only=True),1):
                     vals=list(row)
                     while vals and vals[-1] is None: vals.pop()
                     if not vals or all(v is None for v in vals): continue
                     out.append(str(i)+': '+ ' | '.join('' if v is None else str(v)[:300] for v in vals))
-                    if sum(map(len,out))>24000: break
-                if sum(map(len,out))>24000: break
-            out.append('Ограничение выборки: до 20 листов, 500 строк и 80 столбцов на лист; до 24000 символов. Формулы показаны без пересчёта.')
+                    if sum(map(len,out))>144000: break
+                if sum(map(len,out))>144000: break
+            out.append('Ограничение выборки: до 20 листов, 2000 строк и 80 столбцов на лист; до 144000 символов. Формулы показаны без пересчёта.')
         finally:w.close()
     elif ext=='.docx':
         from docx import Document
@@ -47,10 +47,12 @@ def extract(path):
         from pypdf import PdfReader
         r=PdfReader(path)
         if r.is_encrypted:raise ValueError('PDF защищён паролем')
-        out=[f'Страница {i+1}: '+(p.extract_text() or '') for i,p in enumerate(r.pages[:20])]
+        out=[f'Страница {i+1}: '+(p.extract_text() or '[Нет текстового слоя; нужен OCR]') for i,p in enumerate(r.pages[:60])]
+        out.append(f'Прочитано не более 60 из {len(r.pages)} страниц.')
     else:
-        return Path(path).read_bytes()[:24000].decode('utf-8-sig',errors='replace')[:18000]
-    return '\n'.join(out)[:24000] or 'Текст не извлечён; OCR не поддерживается.'
+        return Path(path).read_bytes()[:144000].decode('utf-8-sig',errors='replace')[:18000]
+    text='\n'.join(out)
+    return (text[:143500]+'\n[Выборка ограничена 144000 символами; непрочитанные данные не проверены.]' if len(text)>143500 else text) or 'Текст не извлечён; OCR не поддерживается.'
 
 def scalar(v, formulas=False):
     if v is None or type(v) in (bool,int,float):return v
@@ -94,7 +96,7 @@ def build(ext,plan,target,source=None):
     if source and validate(source)!=ext:raise ValueError('Формат исходника не совпадает')
     if ext=='.xlsx':
         from openpyxl import Workbook,load_workbook
-        from openpyxl.styles import Font,PatternFill
+        from openpyxl.styles import Font,PatternFill,Alignment,Border,Side
         from openpyxl.chart import BarChart,LineChart,Reference
         w=load_workbook(source,keep_links=False) if source else Workbook()
         if source and (len(w.worksheets)>20 or sum(s.max_row*s.max_column for s in w.worksheets)>100000):raise ValueError('Таблица слишком велика для редактирования')
@@ -108,6 +110,15 @@ def build(ext,plan,target,source=None):
                 if rr:
                     for c in s[1]:c.font=Font(bold=True,color='FFFFFF');c.fill=PatternFill('solid',fgColor='24476A')
                     s.freeze_panes='A2';s.auto_filter.ref=s.dimensions
+                    s.sheet_view.showGridLines=False
+                    s.row_dimensions[1].height=32
+                    for c in s[1]:c.alignment=Alignment(wrap_text=True,vertical='center')
+                    for row in s.iter_rows(min_row=2):
+                        for c in row:
+                            c.alignment=Alignment(vertical='center')
+                            if c.row%2==0:c.fill=PatternFill('solid',fgColor='EEF4FA')
+                            if c.data_type=='f' or isinstance(c.value,float):c.number_format='#,##0.00'
+                    s.print_title_rows='1:1'
                     for col in s.columns:s.column_dimensions[col[0].column_letter].width=min(45,max(12,max(len(str(c.value or '')) for c in col)+2))
         edits=plan.get('edits',[])
         if not isinstance(edits,list) or len(edits)>500:raise ValueError('Максимум 500 изменений')
@@ -120,7 +131,7 @@ def build(ext,plan,target,source=None):
         for c in charts:
             s=w[c['sheet']]; end=int(c['end_row']); col=int(c.get('value_col',2))
             if not 2<=end<=500 or not 2<=col<=40 or c.get('type') not in ('bar','line'):raise ValueError('Некорректная диаграмма')
-            ch=BarChart() if c['type']=='bar' else LineChart();ch.title=str(c.get('title','Диаграмма'))[:100];ch.add_data(Reference(s,min_col=col,min_row=1,max_row=end),titles_from_data=True);ch.set_categories(Reference(s,min_col=1,min_row=2,max_row=end));s.add_chart(ch,'H'+str(2+16*len(s._charts)))
+            ch=BarChart() if c['type']=='bar' else LineChart();ch.title=str(c.get('title','Диаграмма'))[:100];ch.add_data(Reference(s,min_col=col,min_row=1,max_row=end),titles_from_data=True);ch.set_categories(Reference(s,min_col=1,min_row=2,max_row=end));ch.width=20;ch.height=11;ch.style=10; s.add_chart(ch, __import__('openpyxl').utils.get_column_letter(max(8,s.max_column+2))+str(2+24*len(s._charts)))
         w.save(target);w.close()
     elif ext=='.docx':
         from docx import Document

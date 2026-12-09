@@ -15,6 +15,10 @@ def route(text):
     t=text.strip().casefold()
     if not t or t.startswith('/') or re.match(r'^(?:как|почему|что|можно ли|объясни|расскажи)\b',t):return None
     if re.match(r'^(?:отредактируй|измени|улучши)\s+(?:фото|изображение|картинку)\b',t):return 'photo_edit'
+    if re.search(r'\b(?:найди|поищи|поиск)\b',t) and re.search(CREATE,t):
+        outputs=[k for k in ('xlsx','docx','pdf') if re.search(FORMATS[k],t)]
+        if len(outputs)==1:return 'research'+outputs[0]
+    if re.search(CREATE,t) and re.search(r'\b(?:zip|зип)\b',t) and re.search(r'\b(?:проект\w*|приложени\w*|программу)\b',t):return 'project'
     if re.search(r'\b(?:код|скрипт|макрос|программу)\b',t) and not re.search(r'\b(?:файл|таблицу|презентацию|документ)\b',t):return None
     if re.search(CREATE,t):
         formats=[k for k,p in FORMATS.items() if re.search(p,t)]
