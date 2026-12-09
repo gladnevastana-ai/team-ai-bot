@@ -39,13 +39,17 @@ def project_zip(plan):
     if not isinstance(files,list) or not 1<=len(files)<=20: raise ValueError('Нужно от 1 до 20 файлов проекта')
     buf=io.BytesIO(); seen=set(); total=0
     with zipfile.ZipFile(buf,'w',zipfile.ZIP_DEFLATED) as z:
-        for item in files:
+        for idx,item in enumerate(files,1):
             name=item['path']; text=item['content']; p=PurePosixPath(name)
-            if not isinstance(text,str) or not re.fullmatch(r'[A-Za-z0-9_./-]{1,120}',name) or p.is_absolute() or '..' in p.parts or any(a.startswith('.') for a in p.parts) or p.suffix.lower() not in {'.py','.js','.ts','.json','.md','.txt','.yaml','.yml','.html','.css','.toml','.sh'} or str(p) in seen: raise ValueError('Недопустимый путь или тип файла')
+            if not isinstance(text,str) or not re.fullmatch(r'[A-Za-z0-9_./-]{1,120}',name) or p.is_absolute() or '..' in p.parts or any(a.startswith('.') for a in p.parts) or p.suffix.lower() not in {'.py','.js','.ts','.json','.md','.txt','.yaml','.yml','.html','.css','.toml','.sh'} or str(p) in seen: raise ValueError(f'Файл №{idx}: недопустимый путь, расширение или дубликат; используй уникальные относительные ASCII-пути с разрешённым расширением .py/.js/.ts/.json/.md/.txt/.yaml/.yml/.html/.css/.toml/.sh')
             seen.add(str(p)); total+=len(text.encode())
             if total>200000: raise ValueError('Проект больше 200 КБ')
-            if p.suffix=='.py': ast.parse(text)
-            if p.suffix=='.json': json.loads(text)
+            if p.suffix=='.py':
+                try: ast.parse(text)
+                except SyntaxError as e: raise SyntaxError(f'Файл №{idx}: Python SyntaxError, строка {e.lineno}') from None
+            if p.suffix=='.json':
+                try: json.loads(text)
+                except json.JSONDecodeError as e: raise ValueError(f'Файл №{idx}: JSON SyntaxError, строка {e.lineno}') from None
             z.writestr(str(p),text)
     buf.seek(0); return buf
 
@@ -89,7 +93,10 @@ async def research_direct(task,ask=None):
     # Strip output instructions, but keep the requested domain, geography and limits.
     short=re.split(r'[,;]?\s*(?:и\s+)?(?:сравни\w*|создай|составь|подготовь|сформируй|выгрузи)\b',task,1,flags=re.I)[0].strip(' ,;')
     short=(short or task)[:350]
-    queries=list(dict.fromkeys([short,(short+' грузоподъёмность телефон тарифы')[:400]]))
+    second=short+' грузоподъёмность телефон тарифы'
+    if re.search(r'(?:от|не менее)\s*5\s*(?:тонн|т\b)',short,re.I):
+        second=re.sub(r'(?:от|не менее)\s*5\s*(?:тонн\w*|т\b)','10 тонн 20 тонн',short,flags=re.I)+' грузоподъёмность контакты тарифы'
+    queries=list(dict.fromkeys([short,second[:400]]))
     async with httpx.AsyncClient(timeout=httpx.Timeout(12,connect=4)) as c:
         async def run(query):
             try:

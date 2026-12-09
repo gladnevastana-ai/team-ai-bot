@@ -34,19 +34,23 @@ def valid_verdict(obj):
     if obj['ok'] != (not obj['issues']):raise ValueError('inconsistent verdict')
 
 async def reviewed_project(task, ask, progress):
-    schema='Верни JSON {"files":[{"path":"main.py","content":"..."}]}. До 20 файлов, README и тесты. Русская документация. Без секретов. Делай компактный, но полный проект.'
+    schema='Верни JSON {"files":[{"path":"main.py","content":"..."}]}. До 20 файлов, README и тесты. Русская документация. Без секретов. Пути уникальные относительные ASCII, только расширения .py/.js/.ts/.json/.md/.txt/.yaml/.yml/.html/.css/.toml/.sh; README.md и тесты. Делай компактный, но полный проект.'
     plan=await structured_object(ask,task,schema,valid_project_shape)
     for i in range(3):
-        error=None
+        error=None; invalid_archive=False
         try:
-            data=project_zip(plan)
+            try:
+                data=project_zip(plan)
+            except (ValueError,TypeError,KeyError,SyntaxError):
+                invalid_archive=True
+                raise
             findings=static_issues(plan,task)
             if findings:
                 error="; ".join(findings)
                 log.info("TBM project static cycle=%s issues=%s",i+1,len(findings))
                 await progress("Статическая проверка: замечаний "+str(len(findings))+".")
         except (ValueError,TypeError,KeyError,SyntaxError) as e:
-            error=type(e).__name__ + (f', строка {e.lineno}' if isinstance(e,SyntaxError) else '')
+            error=(str(e)[:600] if invalid_archive and type(e) in (ValueError,SyntaxError) else type(e).__name__ + (f', строка {e.lineno}' if isinstance(e,SyntaxError) else ''))
             log.warning('TBM project validation cycle=%s error=%s',i+1,error)
         if not error:
             await progress('Проверяю проект: логика, тестовые ожидания, примеры README…')
@@ -58,7 +62,8 @@ async def reviewed_project(task, ask, progress):
         if i==2: break
         await progress('Исправляю замечания проверяющего…')
         previous_plan=plan
-        plan=await structured_object(ask,json.dumps({'task':task,'project':plan,'issues':error},ensure_ascii=False),schema+' Исправь только конкретные замечания. Верни полный текст только изменённых файлов в том же формате files. Не возвращай неизменённые файлы.',valid_project_shape)
+        plan=await structured_object(ask,json.dumps({'task':task,'project':plan,'issues':error},ensure_ascii=False),schema+(' Исправь структуру и верни ВЕСЬ проект заново, без запрещённых путей и дубликатов.' if invalid_archive else ' Исправь только конкретные замечания. Верни полный текст только изменённых файлов в том же формате files. Не возвращай неизменённые файлы.'),valid_project_shape)
+        if invalid_archive: continue
         merged={f['path']:f for f in previous_plan['files']}
         for f in plan['files']:merged[f['path']]=f
         plan={'files':list(merged.values())}
