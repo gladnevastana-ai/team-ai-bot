@@ -1,0 +1,282 @@
+"""Conservative numeric checks on generated Python and README examples.
+
+This module interprets a restricted AST data model. It never imports, executes,
+compiles to bytecode, invokes subprocesses, or evaluates Python from a project.
+Unsupported syntax is skipped; absence of findings is not a test pass.
+"""
+import ast
+import math
+import operator
+import re
+import shlex
+from pathlib import PurePosixPath
+
+OPS={ast.Add:operator.add,ast.Sub:operator.sub,ast.Mult:operator.mul,ast.Div:operator.truediv}
+CMP={ast.Eq:operator.eq,ast.NotEq:operator.ne,ast.Lt:operator.lt,ast.LtE:operator.le,ast.Gt:operator.gt,ast.GtE:operator.ge}
+TYPES={'int':int,'float':float,'str':str,'bool':bool,'dict':dict}
+SKIP=(ValueError,TypeError,KeyError,ArithmeticError,OverflowError,RecursionError,IndexError)
+class Unsupported(ValueError):pass
+
+
+def checked_number(v):
+    if type(v) not in (int,float) or abs(v)>1e100 or not math.isfinite(v):raise Unsupported()
+    return v
+
+
+class Arithmetic:
+    def __init__(self,functions):
+        self.functions=functions;self.budget=600;self.calls=0
+    def tick(self,depth):
+        self.budget-=1
+        if self.budget<0 or depth>35:raise Unsupported()
+    def value(self,n,env,depth=0):
+        self.tick(depth)
+        ev=lambda x:self.value(x,env,depth+1)
+        if isinstance(n,ast.Constant):
+            v=n.value
+            if type(v) in (int,float):return checked_number(v)
+            if v is None or type(v) is bool or (isinstance(v,str) and len(v)<=300):return v
+            raise Unsupported()
+        if isinstance(n,ast.Name):return env[n.id]
+        if isinstance(n,ast.Dict) and len(n.keys)<=30:
+            pairs=[(ev(k),ev(v)) for k,v in zip(n.keys,n.values)]
+            if any(type(k) is not str for k,v in pairs):raise Unsupported()
+            return dict(pairs)
+        if isinstance(n,ast.Attribute) and isinstance(n.value,ast.Name) and n.value.id=='args' and type(env.get('args')) is dict:
+            return env['args'][n.attr]
+        if isinstance(n,ast.BinOp) and type(n.op) in OPS:return checked_number(OPS[type(n.op)](checked_number(ev(n.left)),checked_number(ev(n.right))))
+        if isinstance(n,ast.UnaryOp):
+            if isinstance(n.op,ast.Not):return not ev(n.operand)
+            if isinstance(n.op,(ast.UAdd,ast.USub)):return checked_number(checked_number(ev(n.operand))*(-1 if isinstance(n.op,ast.USub) else 1))
+        if isinstance(n,ast.Compare) and len(n.ops)==1 and type(n.ops[0]) in CMP:
+            a,b=ev(n.left),ev(n.comparators[0])
+            if type(a) not in (int,float,str,bool,type(None)) or type(b) not in (int,float,str,bool,type(None)):raise Unsupported()
+            return CMP[type(n.ops[0])](a,b)
+        if isinstance(n,ast.BoolOp):
+            if isinstance(n.op,ast.And):return all(ev(x) for x in n.values)
+            if isinstance(n.op,ast.Or):return any(ev(x) for x in n.values)
+        if isinstance(n,ast.Call):
+            if isinstance(n.func,ast.Name):
+                name=n.func.id
+                if name in self.functions:
+                    f=self.functions[name]
+                    if f is None:raise Unsupported()
+                    return self.call(f,[ev(x) for x in n.args],{k.arg:ev(k.value) for k in n.keywords},depth+1)
+                if name=='float' and len(n.args)==1 and not n.keywords:return checked_number(float(checked_number(ev(n.args[0]))))
+                if name=='isinstance' and len(n.args)==2 and not n.keywords:
+                    ts=n.args[1].elts if isinstance(n.args[1],ast.Tuple) else [n.args[1]]
+                    if any(not isinstance(t,ast.Name) or t.id not in TYPES for t in ts):raise Unsupported()
+                    return isinstance(ev(n.args[0]),tuple(TYPES[t.id] for t in ts))
+            if isinstance(n.func,ast.Attribute) and n.func.attr=='get' and len(n.args) in (1,2) and not n.keywords:
+                d=ev(n.func.value);k=ev(n.args[0])
+                if type(d) is not dict or type(k) is not str:raise Unsupported()
+                return d.get(k,ev(n.args[1]) if len(n.args)==2 else None)
+        raise Unsupported()
+    def call(self,f,args,kwargs,depth):
+        self.tick(depth);self.calls+=1
+        if self.calls>25 or f.decorator_list:raise Unsupported()
+        a=f.args
+        if a.posonlyargs or a.kwonlyargs or a.vararg or a.kwarg or len(args)>len(a.args) or None in kwargs:raise Unsupported()
+        names=[x.arg for x in a.args];provided=set(names[:len(args)])
+        if any(k not in names or k in provided for k in kwargs):raise Unsupported()
+        env={n:self.value(v,{},depth+1) for n,v in zip(names[-len(a.defaults):],a.defaults)} if a.defaults else {}
+        env.update(zip(names,args));env.update(kwargs)
+        if set(env)!=set(names):raise Unsupported()
+        found,value=self.block(f.body,env,depth+1)
+        if not found:raise Unsupported()
+        return value
+    def block(self,statements,env,depth):
+        for s in statements:
+            self.tick(depth)
+            if isinstance(s,ast.Expr) and isinstance(s.value,ast.Constant) and isinstance(s.value.value,str):continue
+            if isinstance(s,ast.Assign) and len(s.targets)==1 and isinstance(s.targets[0],ast.Name):env[s.targets[0].id]=self.value(s.value,env,depth+1)
+            elif isinstance(s,ast.AnnAssign) and isinstance(s.target,ast.Name) and s.value is not None:env[s.target.id]=self.value(s.value,env,depth+1)
+            elif isinstance(s,ast.If):
+                found,value=self.block(s.body if self.value(s.test,env,depth+1) else s.orelse,env,depth+1)
+                if found:return found,value
+            elif isinstance(s,ast.Return):return True,self.value(s.value,env,depth+1)
+            else:raise Unsupported() # includes raise, loops, imports and arbitrary effects
+        return False,None
+
+
+def assignment(s):
+    if isinstance(s,ast.Assign) and len(s.targets)==1 and isinstance(s.targets[0],ast.Name):return s.targets[0].id,s.value
+    if isinstance(s,ast.AnnAssign) and isinstance(s.target,ast.Name) and s.value is not None:return s.target.id,s.value
+    return None
+
+
+def check_assertions(path,tree,functions):
+    def inspect_body(body):
+        env={}
+        for n in body:
+            a=assignment(n)
+            if a:
+                try:env[a[0]]=Arithmetic(functions).value(a[1],env)
+                except SKIP:env.pop(a[0],None)
+                continue
+            pair=None
+            if isinstance(n,ast.Expr) and isinstance(n.value,ast.Call):
+                c=n.value
+                if isinstance(c.func,ast.Attribute) and c.func.attr in ('assertEqual','assertAlmostEqual') and len(c.args)==2 and not c.keywords:pair=c.args
+            if isinstance(n,ast.Assert) and isinstance(n.test,ast.Compare) and len(n.test.ops)==1 and isinstance(n.test.ops[0],ast.Eq):pair=[n.test.left,n.test.comparators[0]]
+            if pair and any(isinstance(c,ast.Call) and isinstance(c.func,ast.Name) and c.func.id in functions for c in ast.walk(pair[0])):
+                try:
+                    actual=checked_number(Arithmetic(functions).value(pair[0],env));expected=checked_number(Arithmetic(functions).value(pair[1],env))
+                    if not math.isclose(actual,expected,rel_tol=0,abs_tol=1e-7):yield f'{path}:{n.lineno}: статический расчёт {actual}, ожидается {expected}'
+                except SKIP:pass
+            # Unsupported statements may alter variables; do not carry them forward.
+            if isinstance(n,(ast.If,ast.For,ast.While,ast.Try,ast.With)):env.clear()
+    yield from inspect_body(tree.body)
+    for node in ast.walk(tree):
+        if isinstance(node,ast.FunctionDef) and node.name.startswith('test'):
+            yield from inspect_body(node.body)
+
+
+def cli_flags(tree,tokens):
+    """Literal numeric argparse flags and positionals only."""
+    options={};positionals=[];specs={};receivers=set()
+    for n in ast.walk(tree):
+        if not (isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='add_argument'):continue
+        if not isinstance(n.func.value,ast.Name):raise Unsupported()
+        receivers.add(n.func.value.id)
+        if len(receivers)>1:raise Unsupported()
+        if not n.args or any(not isinstance(x,ast.Constant) or type(x.value) is not str for x in n.args):raise Unsupported()
+        flags=[x.value for x in n.args];kw={x.arg:x.value for x in n.keywords}
+        if any(k in kw for k in ('action','nargs','const')):raise Unsupported()
+        typ=kw.get('type')
+        if not isinstance(typ,ast.Name) or typ.id not in ('float','int'):raise Unsupported()
+        optional=flags[0].startswith('-')
+        dest=next((x for x in flags if x.startswith('--')),flags[0]).lstrip('-').replace('-','_')
+        if 'dest' in kw:
+            if not isinstance(kw['dest'],ast.Constant) or type(kw['dest'].value) is not str:raise Unsupported()
+            dest=kw['dest'].value
+        if dest in specs:raise Unsupported()
+        required=not optional or (isinstance(kw.get('required'),ast.Constant) and kw['required'].value is True)
+        default=None
+        if 'default' in kw:default=Arithmetic({}).value(kw['default'],{})
+        specs[dest]=(typ.id,required,default)
+        if optional:
+            for f in flags:
+                if f in options:raise Unsupported()
+                options[f]=dest
+        else:positionals.append(dest)
+    if not specs:raise Unsupported()
+    args={};p=0;i=0
+    while i<len(tokens):
+        v=tokens[i];flag,sep,val=v.partition('=')
+        if flag in options:
+            dest=options[flag]
+            if not sep:
+                i+=1
+                if i>=len(tokens):raise Unsupported()
+                val=tokens[i]
+        else:
+            if p>=len(positionals):raise Unsupported()
+            dest=positionals[p];p+=1;val=v
+        if dest in args:raise Unsupported()
+        args[dest]=checked_number((int if specs[dest][0]=='int' else float)(val));i+=1
+    for dest,(_,required,default) in specs.items():
+        if dest not in args:
+            if required:raise Unsupported()
+            args[dest]=default
+    return args
+
+
+def cli_result(tree,args,functions):
+    main=next((n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='main' and not n.decorator_list),None)
+    body=main.body if main is not None else tree.body
+    env={};initialized=False
+    def scan(stmts):
+        nonlocal initialized
+        for s in stmts:
+            a=assignment(s)
+            if a:
+                name,expr=a
+                if name=='args' and isinstance(expr,ast.Call) and ((isinstance(expr.func,ast.Name) and expr.func.id=='parse_args') or (isinstance(expr.func,ast.Attribute) and expr.func.attr=='parse_args')):
+                    env['args']=args;initialized=True;continue
+                if not initialized:continue
+                env[name]=Arithmetic(functions).value(expr,env);continue
+            if not initialized:continue
+            if isinstance(s,ast.Try):
+                if s.finalbody or s.orelse:raise Unsupported()
+                result=scan(s.body)
+                if result is not None:return result
+                continue
+            if isinstance(s,ast.Expr) and isinstance(s.value,ast.Call):
+                c=s.value
+                if isinstance(c.func,ast.Name) and c.func.id=='print' and len(c.args)==1 and not c.keywords and isinstance(c.args[0],ast.JoinedStr):
+                    parts=c.args[0].values;values=[v for v in parts if isinstance(v,ast.FormattedValue)]
+                    prefix=''.join(v.value for v in parts if isinstance(v,ast.Constant) and isinstance(v.value,str))
+                    if len(values)!=1 or not re.search(r'Итого|Итог|Total|Стоимость',prefix,re.I):raise Unsupported()
+                    v=values[0];actual=checked_number(Arithmetic(functions).value(v.value,env))
+                    if v.conversion!=-1:raise Unsupported()
+                    if v.format_spec is None:return float(actual)
+                    fmt=v.format_spec.values
+                    if len(fmt)==1 and isinstance(fmt[0],ast.Constant) and re.fullmatch(r'\.[0-8]f',str(fmt[0].value)):return float(format(actual,fmt[0].value))
+                    raise Unsupported()
+            if isinstance(s,ast.Expr) and isinstance(s.value,ast.Constant) and isinstance(s.value.value,str):continue
+            raise Unsupported()
+        return None
+    result=scan(body)
+    if result is None:raise Unsupported()
+    return result
+
+
+def readme_checks(path,text,trees,functions):
+    normalized=re.sub(r'\\\r?\n\s*',' ',text)
+    cmd_re=r'(?m)^\s*(python(?:3(?:\.\d+)?)?|py)\s+([^\n`]+)\s*$'
+    for m in list(re.finditer(cmd_re,normalized))[:10]:
+        try:
+            tokens=shlex.split(m[2]);
+            if len(tokens)<2:continue
+            if tokens[0]=='-m':
+                if not re.fullmatch(r'[A-Za-z0-9_.]+',tokens[1]):continue
+                module=tokens[1].replace('.','/')+'.py';args=tokens[2:]
+            else:module=str(PurePosixPath(tokens[0]));args=tokens[1:]
+            if module not in trees or not args:continue
+            following=normalized[m.end():m.end()+300]
+            output=re.search(r'(?:Итого|Итог|Стоимость|Total(?: transportation)? cost)\s*:\s*([+-]?\d+(?:[.,]\d+)?)',following,re.I)
+            if not output:continue
+            expected=float(output[1].replace(',','.'))
+            actual=cli_result(trees[module],cli_flags(trees[module],args),functions)
+            if not math.isclose(actual,expected,rel_tol=0,abs_tol=1e-7):yield f'{path}: статический расчёт примера CLI {actual}, в ожидаемом выводе {expected}'
+        except SKIP:continue
+
+
+def transport_rate_checks(task,functions):
+    # Narrow default for the recognised transportation-cost calculator interface.
+    # Discounts/subsidies and explicit allowance of negative tariffs are excluded.
+    if not re.search(r'транспортн\w*\s+(?:расход|затрат)|стоимост\w*\s+перевоз',task,re.I):return []
+    if re.search(r'скидк|субсид|отрицательн\w*\s+тариф',task,re.I):return []
+    f=functions.get('calculate_cost')
+    if f is None or [a.arg for a in f.args.args]!=['distance','weight','rate']:return []
+    if not {'per_km','per_kg'}.issubset({n.value for n in ast.walk(f) if isinstance(n,ast.Constant) and isinstance(n.value,str)}):return []
+    findings=[]
+    for key in ('per_km','per_kg','base'):
+        rates={'per_km':0.0,'per_kg':0.0,'base':0.0};rates[key]=-1.0
+        try:
+            value=checked_number(Arithmetic(functions).call(f,[100.0,10.0,rates],{},0))
+            if value<0:findings.append(f'calculate_cost: отрицательный тариф {key} принят и дал {value}. Для калькулятора расходов без скидок требуется отклонять отрицательные тарифы.')
+        except SKIP:pass
+    return findings
+
+
+def static_issues(plan,task=''):
+
+    files={f['path']:f['content'] for f in plan['files']};functions={};trees={};issues=[]
+    for path,text in files.items():
+        if not path.endswith('.py'):continue
+        tree=ast.parse(text,feature_version=(3,12));trees[path]=tree
+        for f in tree.body:
+            if isinstance(f,ast.FunctionDef):functions[f.name]=None if f.name in functions else f
+    for path,tree in trees.items():issues.extend(check_assertions(path,tree,functions))
+    for path,text in files.items():
+        if PurePosixPath(path).name.casefold()=='readme.md':issues.extend(readme_checks(path,text,trees,functions))
+    uses_pytest=any(any((isinstance(n,ast.Import) and any(a.name=='pytest' for a in n.names)) or (isinstance(n,ast.ImportFrom) and n.module=='pytest') for n in ast.walk(t)) for t in trees.values())
+    readmes=[s for p,s in files.items() if PurePosixPath(p).name.casefold()=='readme.md']
+    uses_pytest=uses_pytest or any(re.search(r'(?m)^\s*(?:python\s+-m\s+)?pytest\b',s) for s in readmes)
+    declared=any(re.search(r'\bpytest\b',s,re.I) for p,s in files.items() if PurePosixPath(p).name.lower() in {'pyproject.toml','setup.py','setup.cfg','pipfile'} or re.fullmatch(r'requirements[^/]*\.txt',PurePosixPath(p).name,re.I))
+    install_help=any(re.search(r'(?im)^\s*(?:python\s+-m\s+)?pip\s+install\s+[^\n]*\bpytest\b',s) for s in readmes)
+    if uses_pytest and not (declared or install_help):issues.append('pytest используется, но не указан в зависимостях или команде установки в README')
+    issues.extend(transport_rate_checks(task,functions))
+    return issues[:10]

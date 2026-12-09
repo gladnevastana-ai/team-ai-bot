@@ -81,3 +81,35 @@ async def summarize_chunks(task,text,ask):
     for i,c in enumerate(chunks):
         notes.append(f'Часть {i+1}: '+(await ask(task+'\nМатериал:\n'+c,system+' Кратко, до 900 символов.'))[:1800])
     return await ask(task+'\nПромежуточные выводы:\n'+'\n'.join(notes),system+' Объедини выводы, укажи ограничения выборки и не заявляй о проверке непрочитанных данных.')
+
+async def research_direct(task,ask=None):
+    """Two bounded Tavily basic searches without model-generated query expansion."""
+    key=os.getenv('TAVILY_API_KEY')
+    if not key:raise ValueError('Добавьте TAVILY_API_KEY в Render')
+    # Strip output instructions, but keep the requested domain, geography and limits.
+    short=re.split(r'[,;]?\s*(?:и\s+)?(?:сравни\w*|создай|составь|подготовь|сформируй|выгрузи)\b',task,1,flags=re.I)[0].strip(' ,;')
+    short=(short or task)[:350]
+    queries=list(dict.fromkeys([short,(short+' грузоподъёмность телефон тарифы')[:400]]))
+    async with httpx.AsyncClient(timeout=httpx.Timeout(12,connect=4)) as c:
+        async def run(query):
+            try:
+                r=await c.post('https://api.tavily.com/search',headers={'Authorization':'Bearer '+key},json={'query':query,'search_depth':'basic','max_results':6});r.raise_for_status()
+                values=r.json().get('results',[]);result=[]
+                for x in values[:6]:
+                    if not isinstance(x,dict):continue
+                    url=x.get('url','')
+                    if not isinstance(url,str) or len(url)>1800:continue
+                    try:u=urlsplit(url)
+                    except ValueError:continue
+                    if u.scheme in ('http','https') and u.hostname and not u.username and not u.password:
+                        result.append({'title':str(x.get('title',''))[:200],'url':url,'content':str(x.get('content',''))[:1800]})
+                return result
+            except (httpx.HTTPError,ValueError,TypeError,AttributeError) as e:
+                log.warning('TBM direct search failed type=%s status=%s',type(e).__name__,getattr(getattr(e,'response',None),'status_code',None));return []
+        async def bounded(q):
+            try:return await asyncio.wait_for(run(q),timeout=15)
+            except TimeoutError:log.warning('TBM direct search timeout');return []
+        groups=await asyncio.gather(*(bounded(q) for q in queries))
+    results=[x for group in groups for x in group]
+    if not results:raise ValueError('Поиск не вернул доступных источников')
+    return results[:12]
