@@ -3,7 +3,7 @@ import asyncio, contextvars, hashlib, logging, os, re, sqlite3, tempfile, thread
 from pathlib import Path
 from contextlib import closing
 import httpx
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 
 log = logging.getLogger('tbm.memory')
 DB = Path('data/gemini_bot.db')
@@ -18,14 +18,22 @@ _conflict = False
 def enabled():
     return os.getenv('TBM_MEMORY','false').lower() == 'true'
 
+class MemoryConfigError(ValueError): pass
+
 class SnapshotStore:
     def __init__(self, transport=None):
-        base = os.environ['SUPABASE_URL'].rstrip('/')
+        base = os.getenv('SUPABASE_URL', '').strip().rstrip('/')
+        if base.endswith('/rest/v1'): base = base[:-8]
         if not re.fullmatch(r'https://[a-z0-9]+\.supabase\.co',base):
-            raise ValueError('SUPABASE_URL должен быть HTTPS адресом проекта supabase.co')
-        key = os.environ['SUPABASE_SERVICE_KEY']
-        if not key: raise ValueError('Нет SUPABASE_SERVICE_KEY')
-        self.fernet = Fernet(os.environ['TBM_MEMORY_KEY'].encode())
+            raise MemoryConfigError('SUPABASE_URL_INVALID: use https://PROJECT.supabase.co')
+        key = os.getenv('SUPABASE_SERVICE_KEY','').strip()
+        if not key or key.startswith('sb_publishable_'):
+            raise MemoryConfigError('SUPABASE_SERVICE_KEY_INVALID: use server secret key')
+        try:
+            self.fernet = Fernet(os.getenv('TBM_MEMORY_KEY','').strip().encode())
+        except (ValueError, TypeError):
+            raise MemoryConfigError('TBM_MEMORY_KEY_INVALID: expected Fernet key (44 characters)') from None
+        log.info('TBM memory configuration validated')
         headers = {'apikey':key,'Accept':'application/json'}
         if not key.startswith('sb_secret_'): headers['Authorization']='Bearer '+key
         self.client = httpx.Client(base_url=base+'/rest/v1/',headers=headers,timeout=httpx.Timeout(20,connect=5),transport=transport,follow_redirects=False)
@@ -34,7 +42,7 @@ class SnapshotStore:
     def read(self):
         r=self.client.get('tbm_snapshot',params={'id':'eq.1','select':'revision,payload'});r.raise_for_status()
         rows=r.json()
-        if len(rows)!=1: raise ValueError('Выполните SQL настройки Supabase')
+        if not isinstance(rows,list) or len(rows)!=1: raise MemoryConfigError('SUPABASE_SNAPSHOT_ROW_MISSING: check SQL setup and id=1')
         rev, payload=rows[0]['revision'],rows[0]['payload']
         if type(rev) is not int or rev<0 or (rev==0)!=(payload is None): raise ValueError('Некорректная запись резервной копии')
         if payload is None:return rev,None
@@ -144,5 +152,11 @@ if __name__=='__main__':
     logging.basicConfig(level=logging.INFO)
     try:restore()
     except Exception as e:
-        log.error('TBM memory restore failed: %s; startup stopped to protect history',type(e).__name__)
+        if isinstance(e, MemoryConfigError): detail = str(e)
+        elif isinstance(e, InvalidToken): detail = 'SNAPSHOT_DECRYPT_FAILED: check original encryption key; do not reset cloud data'
+        elif isinstance(e, httpx.HTTPStatusError): detail = f'SUPABASE_HTTP_{e.response.status_code}'
+        elif isinstance(e, Conflict): detail = 'SNAPSHOT_CONFLICT: local and cloud state conflict'
+        elif isinstance(e, httpx.RequestError): detail = 'SUPABASE_CONNECTION_FAILED'
+        else: detail = type(e).__name__ + ': check snapshot integrity and local database'
+        log.error('TBM memory restore failed: %s; startup stopped to protect history',detail)
         raise SystemExit(1)
