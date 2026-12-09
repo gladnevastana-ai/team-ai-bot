@@ -5,6 +5,6 @@ RUN git clone --depth 1 https://github.com/sudoAlireza/AnyAIChat.git /app/bot
 RUN pip install --no-cache-dir -r /app/bot/requirements.txt 'litellm[proxy]' 'python-telegram-bot[webhooks]' openpyxl python-docx python-pptx pypdf reportlab defusedxml pillow cryptography
 COPY patch_bot.py litellm_config.yaml start.sh /app/
 COPY tbm_fast.py /app/bot/tbm_fast.py
-COPY tbm_pro.py office_engine.py tbm_ultimate.py tbm_image.py tbm_memory.py /app/bot/
+COPY tbm_pro.py office_engine.py tbm_ultimate.py tbm_image.py tbm_memory.py tbm_stability.py /app/bot/
 RUN python /app/patch_bot.py && sed -i 's/\r$//' /app/start.sh && chmod +x /app/start.sh
 CMD ["bash", "/app/start.sh"]

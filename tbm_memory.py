@@ -120,7 +120,11 @@ def backup(store=None,force=False):
             _last_result='Копия не сохранена: '+type(e).__name__;log.warning('TBM memory backup failed: %s',type(e).__name__)
         return _last_result
 
-def status():return ('Облачная память: включена\n'+_last_result) if enabled() else 'Облачная память: выключена; данные локальные и могут исчезнуть'
+def status():
+    if not enabled(): return 'Облачная память: выключена; данные локальные и могут исчезнуть'
+    try: rev = int(STATE.read_text())
+    except (OSError, ValueError): rev = 'неизвестна'
+    return f'Облачная память: включена\nТекущая версия снимка: {rev}\nПоследняя операция копирования в этом процессе: {_last_result}' 
 
 # Notes live in the same SQLite database and are included in encrypted snapshots.
 def note_op(uid,action,text=''):

@@ -20,12 +20,16 @@ python -u - <<'PY' &
 import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 class Health(BaseHTTPRequestHandler):
+    def do_HEAD(self):
+        self.respond(False)
     def do_GET(self):
+        self.respond(True)
+    def respond(self, body):
         if self.path not in ('/', '/healthz'):
             self.send_error(404); return
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(b'TBM service running')
+        if body: self.wfile.write(b'TBM service running')
 HTTPServer(('0.0.0.0', int(os.getenv('PORT','10000'))), Health).serve_forever()
 PY
 health_pid=$!
@@ -76,7 +80,7 @@ for i in $(seq 1 90); do
   sleep 1
 done
 [[ "$ready" == 1 ]] || { echo 'TBM router startup failed'; exit 1; }
-echo 'TBM 2.5 Memory & Stability — LiteLLM ready'
+echo 'TBM 2.5.2 Stability Fix — LiteLLM ready'
 cd /app/bot
 python -u main.py &
 bot_pid=$!
