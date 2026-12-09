@@ -23,14 +23,28 @@ def extract(path):
             for s in w.worksheets[:20]:
                 s.reset_dimensions()
                 out.append('Лист: '+s.title)
-                for i,row in enumerate(s.iter_rows(max_row=2000,max_col=80,values_only=True),1):
-                    vals=list(row)
+                from tbm_agents import formula_values
+                cells={}
+                for row in s.iter_rows(max_row=2000,max_col=80):
+                    for c in row:
+                        if c.value is not None: cells[c.coordinate]=(c.value,c.data_type)
+                calculated=formula_values(cells)
+                from openpyxl.utils import get_column_letter
+                for i in sorted({int(re.search(r"[0-9]+$",a).group()) for a in cells}):
+                    vals=[]
+                    for j in range(1,81):
+                        addr=f"{get_column_letter(j)}{i}"
+                        v,kind=cells.get(addr,(None,None))
+                        if kind=="f":
+                            r=calculated[addr]
+                            v=f"{v} [формула Excel; расчёт TBM: {r if r is not None else 'не поддерживается'}]"
+                        vals.append(v)
                     while vals and vals[-1] is None: vals.pop()
                     if not vals or all(v is None for v in vals): continue
                     out.append(str(i)+': '+ ' | '.join('' if v is None else str(v)[:300] for v in vals))
                     if sum(map(len,out))>144000: break
                 if sum(map(len,out))>144000: break
-            out.append('Ограничение выборки: до 20 листов, 2000 строк и 80 столбцов на лист; до 144000 символов. Формулы показаны без пересчёта.')
+            out.append('Ограничение выборки: до 20 листов, 2000 строк и 80 столбцов на лист; до 144000 символов. Формулы Excel отмечены отдельно; поддерживаемые вычислены TBM, не кэш Excel.')
         finally:w.close()
     elif ext=='.docx':
         from docx import Document
