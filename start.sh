@@ -11,6 +11,9 @@ export LANGUAGE=ru ALLOW_ALL_USERS=false DEFAULT_API_PROVIDER=openai
 # No public file listing; health endpoint serves only a fixed response.
 export TBM_WEBHOOK="${TBM_WEBHOOK:-false}"
 export TBM_WEBHOOK="${TBM_WEBHOOK,,}"
+cd /app/bot
+python -m tbm_memory
+cd /app
 health_pid=''
 if [[ "${TBM_WEBHOOK:-false}" != true ]]; then
 python -u - <<'PY' &
@@ -18,6 +21,8 @@ import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 class Health(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path not in ('/', '/healthz'):
+            self.send_error(404); return
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b'TBM service running')
@@ -56,7 +61,14 @@ print('TBM routes:', ', '.join(sorted(names)), flush=True)
 PY
 litellm --config /tmp/tbm-router.yaml --host 127.0.0.1 --port 4000 &
 router_pid=$!
-trap 'kill "$router_pid" ${health_pid:+"$health_pid"} ${bot_pid:-} 2>/dev/null || true' EXIT
+cleanup() {
+  trap - TERM INT EXIT
+  if [[ -n "${bot_pid:-}" ]]; then kill -TERM "$bot_pid" 2>/dev/null || true; wait "$bot_pid" || true; fi
+  kill "$router_pid" ${health_pid:+"$health_pid"} 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 ready=0
 for i in $(seq 1 90); do
   kill -0 "$router_pid" || exit 1
@@ -64,8 +76,10 @@ for i in $(seq 1 90); do
   sleep 1
 done
 [[ "$ready" == 1 ]] || { echo 'TBM router startup failed'; exit 1; }
-echo 'TBM 2.4 Ultimate Pro — LiteLLM ready'
+echo 'TBM 2.5 Memory & Stability — LiteLLM ready'
 cd /app/bot
 python -u main.py &
 bot_pid=$!
 wait -n "$router_pid" "$bot_pid" ${health_pid:+"$health_pid"}
+echo "TBM child process ended unexpectedly" >&2
+exit 1

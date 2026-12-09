@@ -1,0 +1,25 @@
+test_caption (test_local.Tests.test_caption) ... ok
+test_empty (test_local.Tests.test_empty) ... ok
+test_excel (test_local.Tests.test_excel) ... ok
+test_routes (test_local.Tests.test_routes) ... ok
+test_edit_never_drops_reference (test_image.ImageTests.test_edit_never_drops_reference) ... ok
+test_generate_fallback (test_image.ImageTests.test_generate_fallback) ... ok
+test_invalid (test_image.ImageTests.test_invalid) ... ok
+test_local_limit (test_image.ImageTests.test_local_limit) ... ok
+test_quota_stops (test_image.ImageTests.test_quota_stops) ... ok
+test_reference (test_image.ImageTests.test_reference) ... ok
+test_conflict (test_memory.MemoryTests.test_conflict) ... TBM memory conflict
+ok
+test_disabled (test_memory.MemoryTests.test_disabled) ... ok
+test_isolation (test_memory.MemoryTests.test_isolation) ... ok
+test_local_conflict (test_memory.MemoryTests.test_local_conflict) ... ok
+test_roundtrip (test_memory.MemoryTests.test_roundtrip) ... ok
+test_wal_snapshot (test_memory.MemoryTests.test_wal_snapshot) ... ok
+test_wrong_key (test_memory.MemoryTests.test_wrong_key) ... ok
+test_memory_and_route (test_transport.TransportTests.test_memory_and_route) ... ok
+test_no_note (test_transport.TransportTests.test_no_note) ... ok
+
+----------------------------------------------------------------------
+Ran 19 tests in 0.273s
+
+OK
