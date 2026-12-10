@@ -127,6 +127,10 @@ async def research_wide(task,ask=None):
     key=os.getenv('TAVILY_API_KEY')
     if not key:raise ValueError('Добавьте TAVILY_API_KEY в Render')
     short=re.split(r'[,;]?\s*(?:и\s+)?(?:сравни\w*|создай|составь|подготовь|сформируй|выгрузи)\b',task,maxsplit=1,flags=re.I)[0].strip(' ,;') or task
+    # Keep the actual market and constraints, not requested report size or action verbs.
+    short=re.sub(r'^\s*(?:найди|поищи|подбери|промониторь|исследуй)\s+', '',short,flags=re.I)
+    short=re.sub(r'^\s*(?:(?:не менее|не меньше|от|около|до)\s+)?\d{1,3}\s+(?:потенциальн\w*\s+)?(?=[а-яёa-z])','',short,flags=re.I)
+    if re.search(r'\bминск\w*',short,re.I) and not re.search(r'беларус|росси|рф\b|москв|международн|казахстан',short,re.I):short+=' Беларусь'
     short=short[:300]
     carrier=bool(re.search(r'грузоперевоз|перевозчик',short,re.I))
     suffixes=['',' контакты телефон',' официальный сайт условия',' тарифы цены',' каталог компаний',' поставщики предложения',' отзывы контакты',' альтернативные компании']

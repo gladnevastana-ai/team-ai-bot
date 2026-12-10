@@ -146,6 +146,39 @@ def build(ext,plan,target,source=None):
             s=w[c['sheet']]; end=int(c['end_row']); col=int(c.get('value_col',2))
             if not 2<=end<=500 or not 2<=col<=40 or c.get('type') not in ('bar','line'):raise ValueError('Некорректная диаграмма')
             ch=BarChart() if c['type']=='bar' else LineChart();ch.title=str(c.get('title','Диаграмма'))[:100];ch.add_data(Reference(s,min_col=col,min_row=1,max_row=end),titles_from_data=True);ch.set_categories(Reference(s,min_col=1,min_row=2,max_row=end));ch.width=20;ch.height=11;ch.style=10; s.add_chart(ch, __import__('openpyxl').utils.get_column_letter(max(8,s.max_column+2))+str(2+24*len(s._charts)))
+        if plan.get('research_report') is True and not source:
+            from urllib.parse import urlsplit
+            from openpyxl.utils import get_column_letter
+            for sh in w.worksheets:
+                for rr in sh.iter_rows():
+                    for c in rr:
+                        if isinstance(c.value,str) and c.value.startswith(('http://','https://')):
+                            try:
+                                u=urlsplit(c.value)
+                                if u.hostname and not u.username and not u.password and not any(x.isspace() or ord(x)<32 for x in c.value):
+                                    c.hyperlink=c.value;c.font=Font(color='0563C1',underline='single')
+                            except ValueError:pass
+                        if isinstance(c.value,str) and len(c.value)>35:
+                            c.alignment=Alignment(wrap_text=True,vertical='top')
+                    if rr[0].row>1:
+                        # Keep evidence readable without creating enormous rows.
+                        longest=max((len(str(c.value or '')) for c in rr),default=0)
+                        sh.row_dimensions[rr[0].row].height=min(105,max(20,15*((longest+44)//45)))
+                if sh.title=='Сводный анализ':
+                    sh.auto_filter.ref=None;sh.freeze_panes='A2'
+                    for chart in sh._charts:chart.anchor='D2';chart.width=16;chart.height=8
+                    for col,width in {'A':58,'B':70,'C':15,'D':15,'E':15,'F':15,'G':15}.items():sh.column_dimensions[col].width=width
+                    for r in sh.iter_rows():
+                        if r[0].value in ('Показатель','Характеристика'):
+                            for c in r:c.fill=PatternFill('solid',fgColor='24476A');c.font=Font(bold=True,color='FFFFFF')
+                elif sh.title=='Рекомендации':
+                    for col,width in {'A':26,'B':36,'C':45,'D':48,'E':42}.items():sh.column_dimensions[col].width=width
+                elif sh.title in ('Сравнительная таблица','Подходящие предложения','Требуется уточнение','Не соответствует','Повторные сведения'):
+                    for i,width in enumerate([32,36,22,22,34,32,12,42,55,34,45],1):sh.column_dimensions[get_column_letter(i)].width=width
+                elif sh.title in ('Источники','Карточки источников'):
+                    for i,width in enumerate([10,42,48,70,38],1):sh.column_dimensions[get_column_letter(i)].width=width
+                elif sh.title=='Качество исследования':
+                    sh.column_dimensions['A'].width=52;sh.column_dimensions['B'].width=85
         w.save(target);w.close()
     elif ext=='.docx':
         from docx import Document

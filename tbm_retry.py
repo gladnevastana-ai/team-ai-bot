@@ -43,17 +43,42 @@ def end_job(token):
 async def tool_completion(make_client,text,system,structured,parse_object,profile='standard'):
     reserve=bool(os.getenv('OPENROUTER_API_KEY'))
     # Compact extraction has a tighter per-batch budget than code/document generation.
-    extraction=profile=='extract'
-    max_attempts=2 if extraction else (4 if reserve else 3)
-    per_attempt=18 if extraction else 30
-    deadline=time.monotonic()+(35 if extraction else 70)
+    analytics=profile=='analytics'
+    extraction=profile in ('extract','analytics')
+    max_attempts=3 if analytics else (2 if extraction else (4 if reserve else 3))
+    per_attempt=12 if analytics else (18 if extraction else 30)
+    deadline=time.monotonic()+(30 if analytics else (35 if extraction else 70))
     state=JOB_STATE.get()
     if state is None:state={'blocked':set(),'bad_outputs':{},'attempts':0,'prompt_tokens':0,'completion_tokens':0}
     blocked=state['blocked']; route=FAST if extraction else PRIMARY; last_error=None; increased=False; plain=False; waited=False
-    if route in blocked:
+    retry_at=state.setdefault('analytics_retry_at',{}) if analytics else {}
+    def reopen_routes():
+        now=time.monotonic()
+        for r,until in list(retry_at.items()):
+            if until<=now:
+                blocked.discard(r);retry_at.pop(r,None)
+    def analytics_route(exclude=None):
+        reopen_routes()
+        return next((r for r in (FAST,PRIMARY,RESERVE) if r!=exclude and r not in blocked and (r!=RESERVE or reserve)),None)
+    if analytics:
+        reopen_routes()
+        route=analytics_route() or route
+    if route in blocked and not analytics:
         route=state.get('preferred',RESERVE if reserve else FAST)
         if route in blocked:route=next((r for r in (FAST,PRIMARY,RESERVE) if r not in blocked and (r!=RESERVE or reserve)),route)
     for i in range(max_attempts):
+        if analytics:
+            reopen_routes()
+            if route in blocked or (route==RESERVE and not reserve):
+                new=analytics_route()
+                if new is None:
+                    future=[t for r,t in retry_at.items() if r!=RESERVE or reserve]
+                    delay=max(0,min(future)-time.monotonic()) if future else float('inf')
+                    if delay<=20 and deadline-time.monotonic()>delay+1:
+                        await asyncio.sleep(delay+0.1);new=analytics_route()
+                    if new is None:break
+                if new!=route:plain=False
+                route=new
         if route in blocked:
             route=next((r for r in (FAST,PRIMARY,RESERVE) if r not in blocked and (r!=RESERVE or reserve)),route)
         if route in blocked or (route==RESERVE and not reserve):break
@@ -61,7 +86,7 @@ async def tool_completion(make_client,text,system,structured,parse_object,profil
         try:
             async with make_client() as client:
                 params={'model':route,'messages':[{'role':'system','content':system+(' Ответ только JSON.' if structured else '')},{'role':'user','content':text}]}
-                params['max_tokens']=(3000 if increased else 2200) if extraction else ((6500 if structured else 4000) if increased else (4500 if structured else 3000))
+                params['max_tokens']=(2400 if increased else 1800) if analytics else ((3000 if increased else 2200) if extraction else ((6500 if structured else 4000) if increased else (4500 if structured else 3000)))
                 if route in (PRIMARY,FAST):params['reasoning_effort']='low'
                 if 'Верни JSON {"ok"' in system:params['max_tokens']=900
                 # Explicit tool aliases have no configured proxy fallback. This override also
@@ -96,6 +121,12 @@ async def tool_completion(make_client,text,system,structured,parse_object,profil
                 if delay is not None and delay<=20 and not waited and i+1<max_attempts and deadline-time.monotonic()>delay+1:
                     waited=True;await asyncio.sleep(delay+0.6);continue
                 blocked.add(route)
+                if analytics:
+                    retry_at[route]=time.monotonic()+max(1.0,delay+0.6 if delay is not None else 60.0)
+                    other=analytics_route()
+                    if other is not None:route=other;plain=False;state['preferred']=other
+                    # No available route: next attempt may reopen a short cooldown.
+                    continue
                 other=next((r for r in (FAST,PRIMARY,RESERVE) if r not in blocked and (r!=RESERVE or reserve)),None)
                 if other is None:break
                 route=other;state['preferred']=other;continue
@@ -104,6 +135,7 @@ async def tool_completion(make_client,text,system,structured,parse_object,profil
             # Authentication/quota/timeout failures are unlikely to resolve in this job.
             if status in (401,402,403,404,429) or kind in timeouts:
                 blocked.add(route)
+                if analytics:retry_at.pop(route,None)
             elif received and isinstance(e,(ValueError,IndexError)):
                 state['bad_outputs'][route]=state['bad_outputs'].get(route,0)+1
                 if state['bad_outputs'][route]>=2:blocked.add(route)
@@ -113,6 +145,14 @@ async def tool_completion(make_client,text,system,structured,parse_object,profil
             # not a slow second provider. Retry once with a larger budget.
             if reason=='length' and content.strip() and route==PRIMARY and route not in blocked and not increased and elapsed<8 and not extraction:
                 increased=True
+            elif analytics:
+                if reason=='length' and route not in blocked and not increased:
+                    increased=True
+                else:
+                    other=analytics_route(exclude=route)
+                    if other is not None:route=other;plain=False
+                    elif route in blocked:break
+                    increased=True
             else:
                 other=RESERVE if route in (PRIMARY,FAST) and reserve else (PRIMARY if route==FAST else FAST if route==RESERVE else RESERVE)
                 if other not in blocked and (other!=RESERVE or reserve):route=other
