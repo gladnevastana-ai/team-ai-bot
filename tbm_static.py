@@ -42,8 +42,8 @@ class Arithmetic:
             pairs=[(ev(k),ev(v)) for k,v in zip(n.keys,n.values)]
             if any(type(k) is not str for k,v in pairs):raise Unsupported()
             return dict(pairs)
-        if isinstance(n,ast.Attribute) and isinstance(n.value,ast.Name) and n.value.id=='args' and type(env.get('args')) is dict:
-            return env['args'][n.attr]
+        if isinstance(n,ast.Attribute) and isinstance(n.value,ast.Name) and n.value.id in ('args','params') and type(env.get(n.value.id)) is dict:
+            return env[n.value.id][n.attr]
         if isinstance(n,ast.BinOp) and type(n.op) in OPS:return checked_number(OPS[type(n.op)](checked_number(ev(n.left)),checked_number(ev(n.right))))
         if isinstance(n,ast.UnaryOp):
             if isinstance(n.op,ast.Not):return not ev(n.operand)
@@ -261,6 +261,27 @@ def transport_rate_checks(task,functions):
     return findings
 
 
+def dataclass_cost_checks(task,functions,trees):
+    """Probe a small known calculator interface through the restricted arithmetic interpreter."""
+    if not re.search(r'транспортн\w*\s+(?:расход|затрат)|стоимост\w*\s+перевоз',task,re.I):return []
+    if re.search(r'скидк|субсид|отрицательн\w*\s+тариф',task,re.I):return []
+    names=('distance','fuel_price','fuel_consumption','driver_wage','loading_time','unloading_time')
+    if not any(isinstance(c,ast.ClassDef) and c.name=='TransportCostParams' and set(names).issubset({n.target.id for n in c.body if isinstance(n,ast.AnnAssign) and isinstance(n.target,ast.Name)}) for t in trees.values() for c in t.body):return []
+    f=functions.get('calculate_total_cost')
+    if f is None or [a.arg for a in f.args.args]!=['params']:return []
+    # Constructor validation cannot be simulated by this interpreter; do not falsely reject it.
+    if any(isinstance(c,ast.ClassDef) and c.name=='TransportCostParams' and any(isinstance(n,ast.FunctionDef) and n.name in ('__init__','__post_init__','__setattr__') for n in c.body) for t in trees.values() for c in t.body):return []
+    baseline=dict(distance=150.,fuel_price=48.5,fuel_consumption=8.5,driver_wage=15.,loading_time=.5,unloading_time=.5)
+    out=[]
+    for key in names:
+        params=dict(baseline);params[key]=-1.0
+        try:
+            value=checked_number(Arithmetic(functions).call(f,[params],{},0))
+            out.append(f'calculate_total_cost: параметр {key}=-1 не отклонён в поддерживаемом статическом расчёте ({value:.2f}); добавь проверку входных данных.')
+        except SKIP:pass
+    return out
+
+
 def static_issues(plan,task=''):
 
     files={f['path']:f['content'] for f in plan['files']};functions={};trees={};issues=[]
@@ -279,4 +300,5 @@ def static_issues(plan,task=''):
     install_help=any(re.search(r'(?im)^\s*(?:python\s+-m\s+)?pip\s+install\s+[^\n]*\bpytest\b',s) for s in readmes)
     if uses_pytest and not (declared or install_help):issues.append('pytest используется, но не указан в зависимостях или команде установки в README')
     issues.extend(transport_rate_checks(task,functions))
+    issues.extend(dataclass_cost_checks(task,functions,trees))
     return issues[:10]

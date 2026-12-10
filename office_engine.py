@@ -175,8 +175,14 @@ def build(ext,plan,target,source=None):
                     for col,width in {'A':26,'B':36,'C':45,'D':48,'E':42}.items():sh.column_dimensions[col].width=width
                 elif sh.title in ('Сравнительная таблица','Подходящие предложения','Требуется уточнение','Не соответствует','Повторные сведения'):
                     for i,width in enumerate([32,36,22,22,34,32,12,42,55,34,45],1):sh.column_dimensions[get_column_letter(i)].width=width
+                    for row in sh.iter_rows(min_row=2):
+                        if len(row)<6:continue
+                        c=row[5];v=str(c.value or '')
+                        if v.startswith('Совпадение'):c.fill=PatternFill('solid',fgColor='E2F0D9');c.font=Font(color='285A32',bold=True)
+                        elif v.startswith('Не соответствует'):c.fill=PatternFill('solid',fgColor='FCE4D6');c.font=Font(color='9C2828',bold=True)
+                        elif v.startswith('Требуется'):c.fill=PatternFill('solid',fgColor='FFF2CC');c.font=Font(color='805B16',bold=True)
                 elif sh.title in ('Источники','Карточки источников'):
-                    for i,width in enumerate([10,42,48,70,38],1):sh.column_dimensions[get_column_letter(i)].width=width
+                    for i,width in enumerate([10,42,48,70,38,70,70],1):sh.column_dimensions[get_column_letter(i)].width=width
                 elif sh.title=='Качество исследования':
                     sh.column_dimensions['A'].width=52;sh.column_dimensions['B'].width=85
         w.save(target);w.close()
