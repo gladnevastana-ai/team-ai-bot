@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 from collections import defaultdict
@@ -199,6 +200,9 @@ def extract_row(raw, batch_by_id, minimum, limit):
     if len(mentions)>1 or DIRECTORY.search(source['title']):
         if not quote or not anchored(name,quote) or len(named_mentions({'title':'','content':quote,'url':source['url']}))>1:fields=['','','','']
         else:fields=[f if f and anchored(f,quote) else '' for f in fields]
+    if fields[1]:
+        pos=primary.find(fields[1]); prefix=primary[max(0,pos-65):pos] if pos>=0 else ""
+        if re.search(r"(?:минимальн\w*\s+(?:сумм\w*\s+)?заказ\w*|сумма\s+заказа|мин\.\s*заказ)\s*[:—–-]?\s*(?:от\s+)?$",prefix,re.I):fields[1]=""
     if fields[1] and parse_price(fields[1]):
         pos=source['content'].find(fields[1]); before=source['content'][max(0,pos-25):pos] if pos>=0 else ''; after=source['content'][pos+len(fields[1]):pos+len(fields[1])+20] if pos>=0 else ''
         if re.search(r'(?:\bот|\bдо|\bоколо|\bпримерно|\d[.,]?\d*\s*[-–—])\s*$',before,re.I) or re.match(r'\s*[-–—]\s*\d',after):
@@ -303,6 +307,12 @@ def make_report(task,sources,raw_records,failures,dropped,attempted,retried,dead
     minimum,limit=criteria(task,generic)
     recovered=recover_names(sources,raw_records,minimum,limit,generic)
     rows,alternates=deduplicate(raw_records+recovered,generic)
+    # Explicit foreign city in an organization heading is a geographical warning, not a proof of absence of delivery.
+    if re.search(r"минск|минской области",task,re.I):
+        for r in rows:
+            source=sources[r[6]-1]
+            if re.search(r"екатеринбург|новосибирск|санкт[- ]петербург|москва|челябинск|казань",source["title"],re.I) and not re.search(r"минск|беларус",source["title"],re.I):
+                r[5]=REVIEW;r[10]="География: в заголовке указан другой регион. Подтвердить поставки в Минск; не считать местной компанией. "+r[10]
     overflow=max(0,len(rows)-499)+max(0,len(alternates)-499)
     rows=rows[:499];alternates=alternates[:499]
     merged_contacts=merge_contacts(rows,raw_records+recovered)
@@ -387,9 +397,10 @@ async def research_analytics_workbook(task,ask,progress,research,*,generic=False
     # First pass across the whole corpus. Reserve a bounded time slice for recovery of gaps.
     if ai_enabled:
         order=sorted(range(1,len(sources)+1),key=lambda i:(not bool(named_mentions(sources[i-1])), -sum(bool(v) for v in facts(sources[i-1]['content'],generic)),i))
-        for offset in range(0,len(sources),BATCH):
+        batch_size=3 if os.getenv("TBM_ROUTER_V2", "false").lower()=="true" else BATCH
+        for offset in range(0,len(sources),batch_size):
             if time.monotonic()>=deadline-35:deadline_hit=True;break
-            await batch(order[offset:offset+BATCH])
+            await batch(order[offset:offset+batch_size])
             if offset and offset%20==0:await progress(f'Извлечение: рассмотрено {len(attempted)} из {len(sources)} источников.')
         # Retry missing sources in smaller groups, prioritizing those with explicit names.
         missing=[i for i in range(1,len(sources)+1) if not any(r[6]==i for r in records)]

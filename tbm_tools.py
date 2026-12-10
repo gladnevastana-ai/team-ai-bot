@@ -91,7 +91,7 @@ async def research_direct(task,ask=None):
     key=os.getenv('TAVILY_API_KEY')
     if not key:raise ValueError('Добавьте TAVILY_API_KEY в Render')
     # Strip output instructions, but keep the requested domain, geography and limits.
-    short=re.split(r'[,;]?\s*(?:и\s+)?(?:сравни\w*|создай|составь|подготовь|сформируй|выгрузи)\b',task,1,flags=re.I)[0].strip(' ,;')
+    short=re.split(r'[,;]?\s*(?:и\s+)?(?:сравни\w*|создай|составь|подготовь|сформируй|выгрузи)\b',task,maxsplit=1,flags=re.I)[0].strip(' ,;')
     short=(short or task)[:350]
     second=short+' грузоподъёмность телефон тарифы'
     if re.search(r'(?:от|не менее)\s*5\s*(?:тонн|т\b)',short,re.I):

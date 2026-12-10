@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 import httpx
 log=logging.getLogger('tbm.deep')
 BY_PHONE=re.compile(r'(?<![\d+])(?:\+375[ \t-]*|8[ \t-]*0[ \t-]*)(?:\([0-9]{2}\)|[0-9]{2})[ \t.-]*[0-9]{3}[ \t.-]*[0-9]{2}[ \t.-]*[0-9]{2}(?![\d])')
-PRICE=re.compile(r'(?<![\d.,-])(?:от[ \t]+|до[ \t]+)?\d+(?:[.,]\d+)?[ \t]*(?:BYN|руб(?:лей|ля|ль)?\.?|р\.?|USD|EUR|RUB|₽|белорусских рублей)(?![A-Za-zА-Яа-яЁё])[ \t]*(?:/\s*(?:км|час|ч|шт\.?|лист|упаковка|кв\.\s*м|м²|м2|кг|т)(?!\w))?',re.I)
+PRICE=re.compile(r'(?<![\d.,-])(?:от[ \t]+|до[ \t]+)?\d+(?:[ \t\u00a0\u202f]\d{3})*(?:[.,]\d+)?[ \t]*(?:BYN|руб(?:лей|ля|ль)?\.?|р\.?|USD|EUR|RUB|₽|белорусских рублей)(?![A-Za-zА-Яа-яЁё])[ \t]*(?:/\s*(?:км|час|ч|шт\.?|лист|упаковка|кв\.\s*м|м²|м2|кг|т)(?!\w))?',re.I)
 CAP=re.compile(r'грузоподъ[её]мност\w*\s*[:—–-]?\s*(?:до|от|не менее)?\s*\d+(?:[.,]\d+)?\s*(?:тонн\w*|т\b)',re.I)
 SPEC=re.compile(r'\b(?:гофрокартон\w*|гофроящик\w*|гофротар\w*|упаковк\w*|картон(?:а|ом|е|у|ный|ная|ные|ных|ной|ную|ными|ном|ного|ному)?)\b[^\n.!?;]{0,170}',re.I)
 COND=re.compile(r'кузов[^\n.;]{0,100}|(?:оплата|доставка|минимальный заказ|работаем|режим работы|в наличии|под заказ|самовывоз|гидроборт|флексопечать)[^\n.;]{0,90}',re.I)
@@ -39,13 +39,18 @@ def facts(content,generic=False,belarus=False):
     if generic and not specs:
         m=re.search(r'(?:характеристики|размеры?|мощность|площадь|объ[её]м|материал|модель)\s*[:—–]\s*[^\n.!?;]{2,120}',content,re.I)
         if m:specs=m[0]
-    prices=one(PRICE)
+    def eligible_price(m):
+        prefix=content[max(0,m.start()-65):m.start()]
+        return not re.search(r'(?:минимальн\w*\s+(?:сумм\w*\s+)?заказ\w*|сумма\s+заказа|мин\.\s*заказ)\s*[:—–-]?\s*(?:от\s+)?$',prefix,re.I)
+    price_matches=[m for m in PRICE.finditer(content) if eligible_price(m)]
+    variants={re.sub(r'\s+','',m[0].casefold()):m[0].strip() for m in price_matches}
+    prices=next(iter(variants.values())) if len(variants)==1 else ''
     if not generic:
-        km={re.sub(r'\s+','',m[0].casefold()):m[0].strip() for m in PRICE.finditer(content) if re.search(r'/\s*км\b',m[0],re.I)}
+        km={re.sub(r'\s+','',m[0].casefold()):m[0].strip() for m in price_matches if re.search(r'/\s*км\b',m[0],re.I)}
         if len(km)==1:prices=next(iter(km.values()))
     if not prices:
         # A repeated identical price is harmless; differing prices remain ambiguous.
-        variants={re.sub(r'\s+','',m[0].casefold()):m[0].strip() for m in PRICE.finditer(content)}
+        variants={re.sub(r'\s+','',m[0].casefold()):m[0].strip() for m in price_matches}
         if len(variants)==1:prices=next(iter(variants.values()))
     phones=list(dict.fromkeys(m[0] for m in BY_PHONE.finditer(content) if by_phone(m[0])))
     phone=phones[0] if phones else ''

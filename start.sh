@@ -7,6 +7,7 @@ export GROQ_KEY="${GROQ_KEY:-${GROQ_API_KEY:-}}"
 : "${GROQ_KEY:?Missing GROQ_KEY or GROQ_API_KEY}"
 export OPENAI_API_KEY="$LITELLM_MASTER_KEY"
 export OPENAI_BASE_URL=http://127.0.0.1:4000/v1
+export TBM_ROUTER_V2="${TBM_ROUTER_V2:-true}"
 export LANGUAGE=ru ALLOW_ALL_USERS=false DEFAULT_API_PROVIDER=openai
 # No public file listing; health endpoint serves only a fixed response.
 export TBM_WEBHOOK="${TBM_WEBHOOK:-false}"
@@ -43,7 +44,7 @@ c = yaml.safe_load(p.read_text())
 models = []
 for m in c['model_list']:
     params = m['litellm_params']
-    if m['model_name'] == 'gemini-reserve' and os.getenv('TBM_ENABLE_GEMINI','false').lower() != 'true':
+    if m['model_name'] == 'gemini-reserve' and (os.getenv('TBM_ENABLE_GEMINI','false').lower() != 'true' or os.getenv('TBM_GEMINI_FREE_CONFIRMED','false').lower() != 'true'):
         continue
     key = params['api_key'].split('/')[-1]
     if not os.getenv(key):
@@ -80,7 +81,7 @@ for i in $(seq 1 90); do
   sleep 1
 done
 [[ "$ready" == 1 ]] || { echo 'TBM router startup failed'; exit 1; }
-echo 'TBM 2.7.7 Deep Extraction & Quality — LiteLLM ready'
+echo 'TBM 2.8 MultiProvider & Intelligence — LiteLLM ready'
 cd /app/bot
 python -u main.py &
 bot_pid=$!
