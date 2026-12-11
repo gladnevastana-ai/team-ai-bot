@@ -91,8 +91,8 @@ def public_url(value):
         return bool(re.fullmatch(r'[A-Za-z0-9.-]+',host)) and not host.endswith('.')
     except ValueError:return False
 
-async def contact_search(sources, candidates):
-    """Two bounded official-site searches for missing contacts; never replace original links."""
+async def contact_search(sources, candidates, *, max_candidates=2, generic=False):
+    """Bounded official-site searches for missing contacts; never replace original links."""
     key=os.getenv('TAVILY_API_KEY')
     if not key or os.getenv('TBM_DEEP_CONTACT_SEARCH','true').lower()!='true':return sources
     selected=[];domains=set()
@@ -103,11 +103,11 @@ async def contact_search(sources, candidates):
         name=' '.join(name.split())[:100]
         if not name:continue
         selected.append((name,host));domains.add(host)
-        if len(selected)==2:break
+        if len(selected)>=max(1,min(4,max_candidates)):break
     if not selected:return sources
     async def get(c,name,host):
         try:
-            r=await c.post('https://api.tavily.com/search',headers={'Authorization':'Bearer '+key},json={'query':name+' контакты телефон','search_depth':'basic','max_results':2,'auto_parameters':False,'include_domains':[host]});r.raise_for_status()
+            r=await c.post('https://api.tavily.com/search',headers={'Authorization':'Bearer '+key},json={'query':name+(' контакты телефон цены характеристики' if generic else ' контакты телефон грузоподъёмность тарифы'),'search_depth':'basic','max_results':2,'auto_parameters':False,'include_domains':[host]});r.raise_for_status()
             out=[]
             for x in r.json().get('results',[])[:2]:
                 url=x.get('url','')

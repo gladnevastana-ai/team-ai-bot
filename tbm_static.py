@@ -282,6 +282,49 @@ def dataclass_cost_checks(task,functions,trees):
     return out
 
 
+def decimal_calculator_checks(task,trees):
+    """Narrow checks for the observed calculator interface; never execute project code."""
+    if not re.search(r'транспортн\w*\s+(?:расход|затрат)|стоимост\w*\s+перевоз',task,re.I):return []
+    if re.search(r'скидк|субсид|отрицательн\w*\s+тариф',task,re.I):return []
+    out=[]
+    for path,t in trees.items():
+        for cls in t.body:
+            if not isinstance(cls,ast.ClassDef) or cls.name!='TransportCostCalculator':continue
+            methods={n.name:n for n in cls.body if isinstance(n,ast.FunctionDef)}
+            init=methods.get('__init__');total=methods.get('total_cost')
+            if not init or not total:continue
+            fields={a.attr for a in ast.walk(init) if isinstance(a,ast.Attribute) and isinstance(a.value,ast.Name) and a.value.id=='self' and isinstance(a.ctx,ast.Store) and not a.attr.startswith('_')}
+            # Specific known calculator fields, assigned publicly by __init__.
+            fields=fields & {'distance','fuel_consumption','fuel_price','driver_rate','driver_hours','depreciation_per_km','tolls'}
+            decorated=any(m.decorator_list for m in methods.values()) or bool(cls.decorator_list)
+            if len(fields)>=4 and '__setattr__' not in methods and not decorated:
+                # Only flag clear absence of a pre-calculation guard. Method calls to
+                # _validate_* / validate_* / _check_* may perform the check indirectly.
+                called={n.func.attr if isinstance(n.func,ast.Attribute) else n.func.id for n in ast.walk(total) if isinstance(n,ast.Call) and isinstance(n.func,(ast.Attribute,ast.Name))}
+                if not any(re.search(r'validat|check|guard',n,re.I) and not re.search(r'error|exception',n,re.I) for n in called):
+                    out.append(f'{path}: TransportCostCalculator хранит публично изменяемые параметры без видимой повторной валидации в total_cost(). Защити прямое изменение или проверь все параметры при каждом расчёте; добавь тест прямого присваивания отрицательного значения.')
+            # Decimal.quantize(0.01) requires two fractional digits within precision.
+            precision=None
+            for n in ast.walk(t):
+                if isinstance(n,ast.Assign) and isinstance(n.value,ast.Constant) and type(n.value.value) is int:
+                    if any(isinstance(a,ast.Attribute) and a.attr=='prec' and isinstance(a.value,ast.Call) and isinstance(a.value.func,ast.Name) and a.value.func.id=='getcontext' for a in n.targets):precision=n.value.value
+            if not precision or not 4<=precision<=100:continue
+            from decimal import Decimal,InvalidOperation
+            quantized=any(isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='quantize' and len(n.args)==1 and isinstance(n.args[0],ast.Call) and isinstance(n.args[0].func,ast.Name) and n.args[0].func.id=='Decimal' and n.args[0].args and isinstance(n.args[0].args[0],ast.Constant) and n.args[0].args[0].value=='0.01' for n in ast.walk(total))
+            if not quantized or any(isinstance(n,(ast.Try,ast.With)) for n in ast.walk(total)):continue
+            for n in ast.walk(total):
+                if not isinstance(n,ast.Compare) or len(n.ops)!=1 or not isinstance(n.ops[0],(ast.Gt,ast.GtE)) or not isinstance(n.left,ast.Name) or n.left.id not in ('total','result'):continue
+                a=n.comparators[0]
+                if not isinstance(a,ast.Call) or not isinstance(a.func,ast.Name) or a.func.id!='Decimal' or len(a.args)!=1 or not isinstance(a.args[0],ast.Constant):continue
+                value=a.args[0].value
+                if not isinstance(value,(str,int,float)) or len(str(value))>80:continue
+                try:v=Decimal(str(value))
+                except InvalidOperation:continue
+                if v.is_finite() and v>=Decimal(10)**(precision-2):
+                    out.append(f'{path}: предел перед Decimal.quantize(0.01) слишком велик для precision={precision}; округление больших допустимых сумм может дать InvalidOperation. Используй достаточный localcontext или корректно ограничь и обработай DecimalException.')
+                    break
+    return out
+
 def static_issues(plan,task=''):
 
     files={f['path']:f['content'] for f in plan['files']};functions={};trees={};issues=[]
@@ -301,4 +344,5 @@ def static_issues(plan,task=''):
     if uses_pytest and not (declared or install_help):issues.append('pytest используется, но не указан в зависимостях или команде установки в README')
     issues.extend(transport_rate_checks(task,functions))
     issues.extend(dataclass_cost_checks(task,functions,trees))
+    issues.extend(decimal_calculator_checks(task,trees))
     return issues[:10]
