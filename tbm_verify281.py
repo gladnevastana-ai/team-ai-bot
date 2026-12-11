@@ -89,11 +89,13 @@ def screen(task,row,source,generic):
     if not generic and row[2]!=UNKNOWN and re.search(r'/\s*(?:шт\.?|м²|м2|кг)\b',row[2],re.I):
         row[2]=UNKNOWN
         needs_review(row,'Несопоставимая единица тарифа; исходная выдержка сохранена.')
+    if not generic and re.fullmatch(r'(?:велком|velcom|а1|a1|мтс|life)',name,re.I):
+        needs_review(row,'Тип организации: возможно оператор связи; не считать перевозчиком без прямого доказательства.')
     if not generic and not CARRIER_ROLE.search(evidence+' '+row[1]):
         needs_review(row,'Вид деятельности перевозчика не подтверждён в выдержке.')
     if generic and re.search('гофрокартон|гофротар|гофроящик',task,re.I):
         if not PACK_ROLE.search(evidence+' '+row[1]):needs_review(row,'Предмет поставки не подтверждён.')
-        elif BUYER_NAME.search(name) or re.search(r'поставщик.*оборудован|производитель.*оборудован',name,re.I):needs_review(row,'Тип организации: возможный покупатель или поставщик оборудования; роль производителя/продавца упаковки не подтверждена.')
+        elif BUYER_NAME.search(name) or re.search(r'поставщик.*оборудован|производитель.*оборудован',name,re.I) or re.search(r'оборудован\w*\s+(?:для\s+)?(?:производства|изготовления)\s+гофрокартон',title+' '+evidence,re.I):needs_review(row,'Тип организации: возможный покупатель или поставщик оборудования; роль производителя/продавца упаковки не подтверждена.')
         elif not PACK_ACTIVITY.search(evidence+' '+title):needs_review(row,'Роль производителя или поставщика не подтверждена.')
     # For Minsk-region requests a source with no location evidence cannot be treated
     # as a confirmed local supplier (keep numerical matches separate from recommendations).

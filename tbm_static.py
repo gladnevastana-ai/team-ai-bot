@@ -325,6 +325,76 @@ def decimal_calculator_checks(task,trees):
                     break
     return out
 
+def public_api_checks(files,trees):
+    """Inspect explicit README imports from local modules. No imports or execution."""
+    def exports(tree):
+        names=set();dynamic=False
+        for n in tree.body:
+            if isinstance(n,(ast.ClassDef,ast.FunctionDef,ast.AsyncFunctionDef)):names.add(n.name);dynamic |= n.name=='__getattr__'
+            elif isinstance(n,ast.ImportFrom):
+                dynamic |= any(a.name=='*' for a in n.names)
+                names.update(a.asname or a.name for a in n.names)
+            elif isinstance(n,ast.Import):names.update(a.asname or a.name.split('.')[0] for a in n.names)
+            elif isinstance(n,(ast.Assign,ast.AnnAssign)):
+                for t in (n.targets if isinstance(n,ast.Assign) else [n.target]):
+                    if isinstance(t,ast.Name):names.add(t.id)
+            elif isinstance(n,(ast.If,ast.Try,ast.With,ast.For)):dynamic=True
+        return names,dynamic
+    for path,readme in files.items():
+        if PurePosixPath(path).name.casefold()!='readme.md':continue
+        for match in list(re.finditer(r'(?m)^from\s+([A-Za-z_][\w.]*)\s+import\s+([A-Za-z_][\w]*)\b',readme))[:20]:
+            module,symbol=match.groups();prefix=module.replace('.','/')
+            paths=[x for x in (prefix+'.py',prefix+'/__init__.py','src/'+prefix+'.py','src/'+prefix+'/__init__.py') if x in trees]
+            if len(paths)!=1:continue
+            names,dynamic=exports(trees[paths[0]])
+            if not dynamic and symbol not in names and not any(x in trees for x in (prefix+'/'+symbol+'.py',prefix+'/'+symbol+'/__init__.py','src/'+prefix+'/'+symbol+'.py','src/'+prefix+'/'+symbol+'/__init__.py')):
+                yield f'{path}: пример from {module} import {symbol} не экспортируется модулем {paths[0]}; исправь публичный импорт или README.'
+
+def version_checks(files,trees):
+    # Only explicit Python-minimum declarations. Check syntax AND known dataclass keyword availability.
+    claims=[]
+    for path,s in files.items():
+        if PurePosixPath(path).name.casefold()=='readme.md':
+            matches=re.findall(r'(?i)Python\s*(?:>=|≥|от|не ниже)\s*3\.(\d+)|Python\s+3\.(\d+)\+',s)
+            claims.extend((path,int(a or b)) for a,b in matches)
+        elif PurePosixPath(path).name=='pyproject.toml':
+            m=re.search(r'''(?m)^requires-python\s*=\s*["']\s*>=\s*3\.(\d+)''',s)
+            if m:claims.append((path,int(m[1])))
+    for path,minor in set(claims):
+        if not 7<=minor<=12:continue
+        for py,t in trees.items():
+            try:ast.parse(files[py],feature_version=(3,minor))
+            except SyntaxError:
+                yield f'{path}: заявлен Python 3.{minor}, но {py} содержит более новый синтаксис.';break
+            if minor<10 and any(isinstance(n,ast.Call) and ((isinstance(n.func,ast.Name) and n.func.id=='dataclass') or (isinstance(n.func,ast.Attribute) and n.func.attr=='dataclass')) and any(k.arg in ('slots','kw_only') and isinstance(k.value,ast.Constant) and k.value.value is True for k in n.keywords) for n in ast.walk(t)):
+                yield f'{path}: заявлен Python 3.{minor}, но {py} использует dataclass(slots/kw_only=True), требуется Python 3.10+.';break
+
+def calculator283_checks(task,trees):
+    if not re.search(r'транспортн\w*\s+(?:расход|затрат)|стоимост\w*\s+перевоз',task,re.I):return []
+    if re.search(r'скидк|субсид|отрицательн\w*\s+тариф',task,re.I):return []
+    out=[]
+    for path,t in trees.items():
+        for n in t.body:
+            if isinstance(n,(ast.Assign,ast.AnnAssign)):
+                targets=n.targets if isinstance(n,ast.Assign) else [n.target]
+                if any(isinstance(x,ast.Attribute) and isinstance(x.value,ast.Call) and isinstance(x.value.func,ast.Name) and x.value.func.id=='getcontext' for x in targets):
+                    out.append(f'{path}: импорт модуля изменяет общий контекст Decimal; используй localcontext внутри расчётов.');break
+        for cls in t.body:
+            if not isinstance(cls,ast.ClassDef) or cls.name!='TransportCostCalculator':continue
+            methods={n.name:n for n in cls.body if isinstance(n,ast.FunctionDef)};total=methods.get('total_cost');init=methods.get('__init__')
+            if not total or not init:continue
+            # Explicit object.__setattr__ calls are used by the observed generated dataclass.
+            fields=set()
+            for node in ast.walk(init):
+                if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and node.func.attr=='__setattr__' and isinstance(node.func.value,ast.Name) and node.func.value.id=='object' and len(node.args)>=2 and isinstance(node.args[0],ast.Name) and node.args[0].id=='self' and isinstance(node.args[1],ast.Constant) and isinstance(node.args[1].value,str) and not node.args[1].value.startswith('_'):fields.add(node.args[1].value)
+            frozen=any(isinstance(d,ast.Call) and any(k.arg=='frozen' and isinstance(k.value,ast.Constant) and k.value.value is True for k in d.keywords) for d in cls.decorator_list)
+            called={n.func.attr if isinstance(n.func,ast.Attribute) else n.func.id for n in ast.walk(total) if isinstance(n,ast.Call) and isinstance(n.func,(ast.Attribute,ast.Name))}
+            if len(fields)>=4 and not frozen and '__setattr__' not in methods and not any(re.search('validat|guard|check|to_decimal',n,re.I) for n in called):
+                out.append(f'{path}: TransportCostCalculator допускает прямое изменение публичных полей; slots не защищает от отрицательного присваивания. Сделай объект неизменяемым либо валидируй каждый расчёт.')
+            if fields and any(isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='quantize' for n in ast.walk(cls)) and not any(isinstance(n,ast.Try) and any(h.type is not None and re.search(r'DecimalException|InvalidOperation|ArithmeticError',ast.unparse(h.type)) for h in n.handlers) for n in ast.walk(cls)) and not any(isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='localcontext' for n in ast.walk(cls)):
+                out.append(f'{path}: Decimal.quantize в расчётах без видимой обработки переполнения; проверь предел суммы и тест больших входных данных.')
+    return out
+
 def static_issues(plan,task=''):
 
     files={f['path']:f['content'] for f in plan['files']};functions={};trees={};issues=[]
@@ -345,4 +415,7 @@ def static_issues(plan,task=''):
     issues.extend(transport_rate_checks(task,functions))
     issues.extend(dataclass_cost_checks(task,functions,trees))
     issues.extend(decimal_calculator_checks(task,trees))
-    return issues[:10]
+    issues.extend(public_api_checks(files,trees))
+    issues.extend(version_checks(files,trees))
+    issues.extend(calculator283_checks(task,trees))
+    return issues[:15]

@@ -43,7 +43,7 @@ def cf_units(tokens):
 class Budget:
     def __init__(self,store=None):
         self.history=defaultdict(deque);self.cooldown={};self.stats=defaultdict(lambda:{'ok':0,'fail':0});self.lock=asyncio.Lock();self.daily=defaultdict(int);self.day=None
-        self.store=store;self.today_stats={};self.units=defaultdict(int);self.last_error={};self.plain_until={};self.storage_ok=store is None;self.loaded=False
+        self.latency={};self.store=store;self.today_stats={};self.units=defaultdict(int);self.last_error={};self.plain_until={};self.storage_ok=store is None;self.loaded=False
     def refresh(self):
         if self.store is None:return
         try:
@@ -80,6 +80,11 @@ class Budget:
         if self.store is not None and not self.loaded:self.refresh()
     def delay(self,r,amount,now):
         self.rollover()
+        if self.store is not None:
+            from tbm_memory import conflicted
+            if conflicted():return float('inf')
+        hold=os.getenv('TBM_TOOL_QUOTA_HOLD_DAY','').strip()
+        if hold and hold==self.day.isoformat():return float('inf')
         limit=self.daily_limit(r)
         if limit and self.daily[r.alias]>=limit:return float('inf')
         unit_limit=self.unit_limit(r)
@@ -129,7 +134,10 @@ class Budget:
 BUDGET=Budget(DailyStore())
 
 def status_text():
-    BUDGET.rollover();BUDGET.refresh();now=time.monotonic(); lines=['TBM 2.8.2 — текстовые маршруты инструментов','OK/ошибки — за процесс; суточный учёт UTC в SQLite, входит в снимок памяти. Не баланс API.', 'Хранилище квот: '+('OK' if BUDGET.storage_ok else 'ошибка')]
+    BUDGET.rollover();BUDGET.refresh();now=time.monotonic(); lines=['TBM 2.8.3 — текстовые маршруты инструментов','OK/ошибки — за процесс; суточный учёт UTC в SQLite, входит в снимок памяти. Не баланс API.', 'Хранилище квот: '+('OK' if BUDGET.storage_ok else 'ошибка')]
+    from tbm_memory import conflicted
+    if conflicted():lines.append('Текстовые инструменты приостановлены: конфликт снимка памяти. /backup status')
+    if os.getenv('TBM_TOOL_QUOTA_HOLD_DAY','').strip()==BUDGET.day.isoformat():lines.append('Инструменты приостановлены до следующего UTC-дня (защита после потери счётчиков).')
     for r in routes():
         s=BUDGET.stats[r.alias]; pause=max(0,int(BUDGET.cooldown.get(r.alias,0)-now))
         lines.append(f'{r.alias}: {r.model}; OK {s["ok"]}, ошибок {s["fail"]}, пауза {pause} с; запросов сегодня {BUDGET.daily[r.alias]}; лимит {BUDGET.daily_limit(r) or 'не задан'}')
@@ -161,11 +169,15 @@ async def resolved_routes(configured,deadline):
 async def complete(make_client,text,system,structured,parse_object,profile,state):
     from tbm_retry import retry_delay,schema_for
     extract=profile in ('analytics','extract'); deadline=time.monotonic()+(29 if extract else 15 if profile=='verify' else 70)
-    configured=routes(); priorities=('cloudflare-text','tbm-tool-fast','gemini-text','huggingface-text','pollinations-text','tbm-tool-quality','openrouter-reserve') if extract else ('tbm-tool-quality','openrouter-reserve','gemini-text','tbm-tool-fast','cloudflare-text','huggingface-text','pollinations-text')
+    configured=routes(); priorities=('cloudflare-text','tbm-tool-fast','tbm-tool-quality','gemini-text','huggingface-text','pollinations-text','openrouter-reserve') if extract else ('tbm-tool-quality','tbm-tool-fast','gemini-text','cloudflare-text','huggingface-text','pollinations-text','openrouter-reserve')
     if profile=='verify':
-        priorities=('tbm-tool-quality','tbm-tool-fast','openrouter-reserve','gemini-text','huggingface-text','pollinations-text','cloudflare-text')
-        # Never use the primary extraction provider as the independent reviewer.
-        configured=[r for r in configured if r.alias!='cloudflare-text']
+        priorities=('tbm-tool-quality','tbm-tool-fast','gemini-text','huggingface-text','openrouter-reserve','pollinations-text','cloudflare-text')
+        # Prefer models not used for extraction in this job. A second opinion over
+        # the same sources is not independent external verification.
+        used=state.get('extraction_routes',set()) or {'cloudflare-text'}
+        distinct=[r for r in configured if r.alias not in used]
+        if distinct:configured=distinct
+        else:configured=[r for r in configured if r.alias!='cloudflare-text'] or configured
     configured=await resolved_routes(configured,deadline)
     configured.sort(key=lambda r:priorities.index(r.alias))
     tried=set();last=None;plain=set();short_retry=set()
@@ -174,12 +186,16 @@ async def complete(make_client,text,system,structured,parse_object,profile,state
     # Conservative estimate for Cyrillic and JSON; avoid logging content.
     estimate=max(1,(len((text+system).encode('utf-8'))+2)//3)+cap+100
     for _ in range(5):
-        available=[r for r in configured if r.alias not in tried]
+        remaining=deadline-time.monotonic()
+        available=[r for r in configured if r.alias not in tried and (r.alias not in ('openrouter-reserve','pollinations-text') or remaining>=5)]
+        if extract and BUDGET.latency.get('cloudflare-text',0)>6:
+            # Only select fast route when rolling budget allows; acquire still enforces quota.
+            available.sort(key=lambda r:0 if r.alias=='tbm-tool-fast' else 1 if r.alias=='cloudflare-text' else 2)
         if not available:break
         try:r,reservation=await BUDGET.acquire(available,estimate,deadline)
         except TimeoutError as e:last=e;break
         tried.add(r.alias);state['attempts']+=1
-        phase='transport';started=time.monotonic();actual=None;reserved_day=BUDGET.day
+        phase='transport';started=time.monotonic();actual=None;response_received=False;reserved_day=BUDGET.day
         try:
             params={'model':r.model if r.base else r.alias,'messages':[{'role':'system','content':system+(' Ответ только JSON.' if structured else '')},{'role':'user','content':text}], 'max_tokens':cap}
             if not r.base:params['extra_body']={'disable_fallbacks':True,'num_retries':0}
@@ -193,11 +209,13 @@ async def complete(make_client,text,system,structured,parse_object,profile,state
             timeout=min(20 if extract else 9 if profile=='verify' else 30,deadline-time.monotonic())
             if timeout<=0:raise TimeoutError('deadline')
             if r.alias=='pollinations-text':
+                if structured and enabled('TBM_POLLINATIONS_JSON_MODE'):params['response_format']={'type':'json_object'}
                 response=await asyncio.wait_for(pollinations(params,os.environ[r.key],timeout),timeout=timeout)
             else:
                 client=AsyncOpenAI(api_key=os.environ[r.key],base_url=r.base,max_retries=0,timeout=timeout) if r.base else make_client()
                 async with client:response=await asyncio.wait_for(client.chat.completions.create(**params),timeout=timeout)
             phase='model_content'
+            response_received=True
             choice=response.choices[0]; content=choice.message.content or ''; usage=getattr(response,'usage',None)
             for k in ('prompt_tokens','completion_tokens'):
                 n=getattr(usage,k,None)
@@ -210,9 +228,11 @@ async def complete(make_client,text,system,structured,parse_object,profile,state
                 phase='model_json'
                 obj=object_reply(content,parse_object,system,profile)
                 content=json.dumps(obj,ensure_ascii=False)
+            if extract:state.setdefault('extraction_routes',set()).add(r.alias)
+            elapsed=time.monotonic()-started;BUDGET.latency[r.alias]=0.7*BUDGET.latency.get(r.alias,elapsed)+0.3*elapsed
             await BUDGET.outcome(r,True,reservation=reservation,actual=actual,day=reserved_day);log.info('TBM282 success route=%s elapsed=%.2fs tokens=%s',r.alias,time.monotonic()-started,actual);return content
         except Exception as e:
-            last=e; status=getattr(e,'status_code',None); delay=retry_delay(e) if status==429 else None
+            last=e; status=getattr(e,'status_code',None); status=200 if status is None and response_received else status; delay=retry_delay(e) if status==429 else None
             cooldown=max(1,delay+0.6) if delay is not None else (60 if status==429 else 300 if status in (401,402,403,404) else 15 if isinstance(e,TimeoutError) or type(e).__name__ in ('APITimeoutError','APIConnectionError','ReadTimeout','ConnectError') or status in (500,502,503,504) else 0)
             phase=getattr(e,'phase',phase)
             if status==400 and structured and r.tpm and profile in ('verify','analytics','extract'):
@@ -222,13 +242,15 @@ async def complete(make_client,text,system,structured,parse_object,profile,state
                     try:
                         obj=object_reply(recovered,parse_object,system,profile)
                         await BUDGET.outcome(r,False,reservation=reservation,reason='schema_400/recovered_locally',day=reserved_day)
+                        if extract:state.setdefault('extraction_routes',set()).add(r.alias)
                         log.warning('TBM282 schema recovery route=%s HTTP=400 (provider failure, locally parsed)',r.alias)
                         return json.dumps(obj,ensure_ascii=False)
                     except (ValueError,TypeError):pass
             # Bad model JSON is a capability failure, not a 429. Prevent repeated attempts per batch.
-            if isinstance(e,(ValueError,IndexError,TypeError)) and status not in (400,401,402,403,404,429):cooldown=max(cooldown,90 if r.alias=='pollinations-text' else 20)
+            if isinstance(e,(ValueError,IndexError,TypeError)) and status not in (400,401,402,403,404,429):cooldown=max(cooldown,300 if r.alias in ('pollinations-text','openrouter-reserve') else 20)
+            if r.alias=='openrouter-reserve' and isinstance(e,TimeoutError):cooldown=max(cooldown,120)
             reason=f'{phase}/{type(e).__name__}/HTTP {status if status is not None else "unknown"}'
-            await BUDGET.outcome(r,False,cooldown,reservation=reservation,actual=actual,rejected=status in (400,429),reason=reason,day=reserved_day)
+            await BUDGET.outcome(r,False,cooldown,reservation=reservation,actual=actual,rejected=status==429,reason=reason,day=reserved_day)
             log.warning('TBM282 failure route=%s phase=%s status=%s kind=%s elapsed=%.2fs cooldown=%.1fs',r.alias,phase,status,type(e).__name__,time.monotonic()-started,cooldown)
             if status==400 and structured and r.tpm and r.alias not in plain:
                 plain.add(r.alias);BUDGET.plain_until[r.alias]=time.monotonic()+300;tried.discard(r.alias)
@@ -240,33 +262,43 @@ async def complete(make_client,text,system,structured,parse_object,profile,state
     raise ValueError('Нет доступного маршрута ИИ')
 
 async def probe(make_client):
-    lines=['TBM 2.8.2 — проверка JSON (синтетический запрос, расходует квоту).']
+    lines=['TBM 2.8.3 — проверка JSON (синтетический запрос, расходует квоту).']
     configured=routes();resolved=await resolved_routes(configured,time.monotonic()+6)
     for r in configured:
         actual_route=next((x for x in resolved if x.alias==r.alias),None)
         if actual_route is None:lines.append(r.alias+': нет разрешённой доступной модели');continue
-        r=actual_route;reservation=None; attempted=False
+        r=actual_route;reservation=None; attempted=False;actual=None;phase='transport';received=False
         try:
-            _,reservation=await BUDGET.acquire([r],280,time.monotonic()+1)
+            _,reservation=await BUDGET.acquire([r],800,time.monotonic()+1)
             reserved_day=BUDGET.day
-            params={'model':r.model if r.base else r.alias,'messages':[{'role':'user','content':'Return exactly this JSON object, without Markdown: {"ok":true}'}],'max_tokens':192}
+            params={'model':r.model if r.base else r.alias,'messages':[{'role':'system','content':'You are a JSON generator. Output only one valid JSON object; no explanation or markdown.'},{'role':'user','content':'Return exactly this JSON object: {"ok":true}'}],'max_tokens':512}
             if not r.base:params['extra_body']={'disable_fallbacks':True,'num_retries':0}
             if r.tpm:params['reasoning_effort']='low'
             attempted=True
-            if r.alias=='pollinations-text':response=await asyncio.wait_for(pollinations(params,os.environ[r.key],12),timeout=12)
+            if r.alias=='pollinations-text':
+                if enabled('TBM_POLLINATIONS_JSON_MODE'):params['response_format']={'type':'json_object'}
+                response=await asyncio.wait_for(pollinations(params,os.environ[r.key],12),timeout=12)
             else:
                 client=AsyncOpenAI(api_key=os.environ[r.key],base_url=r.base,max_retries=0,timeout=12) if r.base else make_client()
                 async with client:response=await asyncio.wait_for(client.chat.completions.create(**params),timeout=12)
             from tbm_agents import parse_object
-            choice=response.choices[0]
-            if choice.finish_reason not in ('stop',None) or object_reply(choice.message.content,parse_object).get('ok') is not True:raise ValueError('probe_json')
+            received=True;phase='model_content'
             usage=getattr(response,'usage',None);actual=getattr(usage,'total_tokens',None)
+            if type(actual) is not int:
+                pt,ct=(getattr(usage,k,None) for k in ('prompt_tokens','completion_tokens'))
+                actual=pt+ct if type(pt) is int and type(ct) is int and pt>=0 and ct>=0 else None
+            choice=response.choices[0]
+            if choice.finish_reason not in ('stop',None):raise ValueError('probe_incomplete')
+            phase='model_json'
+            if object_reply(choice.message.content,parse_object).get('ok') is not True:raise ValueError('probe_json')
             await BUDGET.outcome(r,True,reservation=reservation,actual=actual,day=reserved_day)
             lines.append(r.alias+': JSON OK')
         except Exception as e:
-            status=getattr(e,'status_code',None)
-            if attempted:await BUDGET.outcome(r,False,60 if status==429 else 90 if isinstance(e,ValueError) else 0,reservation=reservation,rejected=status in (400,429),reason=f'probe/{getattr(e,"phase",type(e).__name__)}/HTTP {status}',day=reserved_day)
-            lines.append(r.alias+': '+str(getattr(e,'phase',type(e).__name__))+(' / HTTP '+str(status) if status else ''))
+            status=getattr(e,'status_code',None);status=200 if status is None and received else status
+            phase=getattr(e,'phase',phase);reason=f'probe/{phase}/{type(e).__name__}/HTTP {status}'
+            cooldown=60 if status==429 else 300 if isinstance(e,ValueError) and r.alias in ('pollinations-text','openrouter-reserve') else 120 if isinstance(e,TimeoutError) and r.alias=='openrouter-reserve' else 20 if isinstance(e,ValueError) else 0
+            if attempted:await BUDGET.outcome(r,False,cooldown,reservation=reservation,actual=actual,rejected=status==429,reason=reason,day=reserved_day)
+            lines.append(r.alias+': '+phase+'/'+type(e).__name__+(' / HTTP '+str(status) if status else ''))
     return '\n'.join(lines)
 
 async def discover_gemini_text():

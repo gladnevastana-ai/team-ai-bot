@@ -19,6 +19,9 @@ def object_reply(raw,parser,system='',profile='standard'):
     if not isinstance(raw,str) or len(raw)>MAX_RESPONSE:raise ValueError('response_size_or_type')
     value=raw.strip()
     if value.startswith('\ufeff'):value=value[1:].strip()
+    if value.startswith('<think>'):
+        m=re.fullmatch(r'<think>.*?</think>\s*(.+)',value,re.S)
+        if m:value=m[1].strip()
     if value.startswith('```'):
         m=re.fullmatch(r'```(?:json)?\s*\n?(.*?)\s*```',value,re.I|re.S)
         if m:value=m[1].strip()
@@ -37,6 +40,8 @@ def object_reply(raw,parser,system='',profile='standard'):
             if isinstance(item,str) and len(item)<=16_000:
                 try:item=json.loads(item)
                 except (ValueError,TypeError):pass
+            if isinstance(item,dict) and isinstance(item.get('id'),str) and re.fullmatch(r'[1-9][0-9]{0,2}',item['id']):
+                item={**item,'id':int(item['id'])}
             repaired.append(item)
             if not isinstance(item,dict) or type(item.get('id')) is not int or item['id']<1:continue
             if key=='checks' and (item.get('verdict') not in ('relevant','uncertain','irrelevant') or not isinstance(item.get('quote'),str)):continue
