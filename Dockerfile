@@ -15,6 +15,6 @@ RUN python -m pip freeze --all > /app/dependencies.lock.txt && \
     python -c "from importlib.metadata import version; print('TBM dependency versions:', 'litellm', version('litellm'), 'python-telegram-bot', version('python-telegram-bot'))"
 COPY patch_bot.py litellm_config.yaml start.sh /app/
 COPY tbm_fast.py /app/bot/tbm_fast.py
-COPY tbm_pro.py office_engine.py tbm_ultimate.py tbm_image.py tbm_memory.py tbm_stability.py tbm_tools.py tbm_agents.py tbm_retry.py tbm_quality.py tbm_analytics.py tbm_deep.py tbm_static.py tbm_router28.py tbm_verify281.py tbm_provider282.py tbm_quota282.py tbm_core285.py tbm_core286.py /app/bot/
+COPY tbm_pro.py office_engine.py tbm_ultimate.py tbm_image.py tbm_memory.py tbm_stability.py tbm_tools.py tbm_agents.py tbm_retry.py tbm_quality.py tbm_analytics.py tbm_deep.py tbm_static.py tbm_router28.py tbm_verify281.py tbm_provider282.py tbm_quota282.py tbm_core285.py tbm_core286.py tbm_core287.py tbm_validate287.py /app/bot/
 RUN python /app/patch_bot.py && sed -i 's/\r$//' /app/start.sh && chmod +x /app/start.sh
 CMD ["bash", "/app/start.sh"]

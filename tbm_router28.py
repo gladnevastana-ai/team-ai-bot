@@ -137,7 +137,7 @@ class Budget:
 BUDGET=Budget(DailyStore())
 
 def status_text():
-    BUDGET.rollover();BUDGET.refresh();now=time.monotonic(); lines=['TBM 2.8.6 — текстовые маршруты инструментов','OK/ошибки — за процесс; суточный учёт UTC в SQLite, входит в снимок памяти. Не баланс API.', 'Хранилище квот: '+('OK' if BUDGET.storage_ok else 'ошибка')]
+    BUDGET.rollover();BUDGET.refresh();now=time.monotonic(); lines=['TBM 2.8.7 — текстовые маршруты инструментов','OK/ошибки — за процесс; суточный учёт UTC в SQLite, входит в снимок памяти. Не баланс API.', 'Хранилище квот: '+('OK' if BUDGET.storage_ok else 'ошибка')]
     from tbm_memory import conflicted
     if conflicted():lines.append('Текстовые инструменты приостановлены: конфликт снимка памяти. /backup status')
     if os.getenv('TBM_TOOL_QUOTA_HOLD_DAY','').strip()==BUDGET.day.isoformat():lines.append('Инструменты приостановлены до следующего UTC-дня (защита после потери счётчиков).')
@@ -303,7 +303,7 @@ async def complete(make_client,text,system,structured,parse_object,profile,state
     raise ValueError('Нет доступного маршрута ИИ')
 
 async def probe(make_client):
-    lines=['TBM 2.8.6 — проверка JSON (синтетический запрос, расходует квоту).']
+    lines=['TBM 2.8.7 — проверка JSON (синтетический запрос, расходует квоту).']
     configured=routes();resolved=await resolved_routes(configured,time.monotonic()+6)
     for r in configured:
         actual_route=next((x for x in resolved if x.alias==r.alias),None)
