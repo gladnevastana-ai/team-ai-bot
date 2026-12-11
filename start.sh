@@ -64,7 +64,9 @@ c['router_settings']['fallbacks'] = [
 Path('/tmp/tbm-router.yaml').write_text(yaml.safe_dump(c))
 print('TBM routes:', ', '.join(sorted(names)), flush=True)
 PY
-litellm --config /tmp/tbm-router.yaml --host 127.0.0.1 --port 4000 &
+# LiteLLM may print provider error bodies (including generated source and prompt data).
+# Default to suppressing raw proxy output; application logs retain sanitized route/status.
+litellm --config /tmp/tbm-router.yaml --host 127.0.0.1 --port 4000 >/dev/null 2>&1 &
 router_pid=$!
 cleanup() {
   trap - TERM INT EXIT
@@ -81,7 +83,7 @@ for i in $(seq 1 90); do
   sleep 1
 done
 [[ "$ready" == 1 ]] || { echo 'TBM router startup failed'; exit 1; }
-echo 'TBM 2.8.5 Intelligent Core & Quality Fix — LiteLLM ready'
+echo 'TBM 2.8.6 Adaptive Generation & Provider Recovery — LiteLLM ready'
 cd /app/bot
 python -u main.py &
 bot_pid=$!

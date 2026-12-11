@@ -40,6 +40,9 @@ def cf_units(tokens):
     # This is NOT a provider balance, does not include other apps or image traffic.
     return (max(0,int(tokens))*50488+999999)//1000000
 
+class QuotaUnavailable(TimeoutError):
+    """No eligible route within admission budget; no upstream request implied."""
+
 class Budget:
     def __init__(self,store=None):
         self.history=defaultdict(deque);self.cooldown={};self.stats=defaultdict(lambda:{'ok':0,'fail':0});self.lock=asyncio.Lock();self.daily=defaultdict(int);self.day=None
@@ -103,7 +106,7 @@ class Budget:
         while True:
             async with self.lock:
                 now=time.monotonic()
-                if now>=deadline:raise TimeoutError('Бюджет времени исчерпан')
+                if now>=deadline:raise QuotaUnavailable('Бюджет допуска квоты исчерпан')
                 waits=[(self.delay(r,amount+(headroom or {}).get(r.alias,0),now),r) for r in candidates]
                 for delay,r in waits:
                     if delay<=0:
@@ -112,7 +115,7 @@ class Budget:
                         if r.tpm:self.history[r.alias].append(reservation)
                         return r,reservation
                 delay=min((x[0] for x in waits),default=float('inf'))
-            if delay+0.2>=deadline-time.monotonic():raise TimeoutError('Нет маршрута с доступной квотой')
+            if delay+0.2>=deadline-time.monotonic():raise QuotaUnavailable('Нет маршрута с доступной квотой')
             await asyncio.sleep(max(0.05,delay+0.05))
     async def outcome(self,r,ok,delay=0,reservation=None,actual=None,rejected=False,reason=None,day=None):
         async with self.lock:
@@ -134,7 +137,7 @@ class Budget:
 BUDGET=Budget(DailyStore())
 
 def status_text():
-    BUDGET.rollover();BUDGET.refresh();now=time.monotonic(); lines=['TBM 2.8.5 — текстовые маршруты инструментов','OK/ошибки — за процесс; суточный учёт UTC в SQLite, входит в снимок памяти. Не баланс API.', 'Хранилище квот: '+('OK' if BUDGET.storage_ok else 'ошибка')]
+    BUDGET.rollover();BUDGET.refresh();now=time.monotonic(); lines=['TBM 2.8.6 — текстовые маршруты инструментов','OK/ошибки — за процесс; суточный учёт UTC в SQLite, входит в снимок памяти. Не баланс API.', 'Хранилище квот: '+('OK' if BUDGET.storage_ok else 'ошибка')]
     from tbm_memory import conflicted
     if conflicted():lines.append('Текстовые инструменты приостановлены: конфликт снимка памяти. /backup status')
     if os.getenv('TBM_TOOL_QUOTA_HOLD_DAY','').strip()==BUDGET.day.isoformat():lines.append('Инструменты приостановлены до следующего UTC-дня (защита после потери счётчиков).')
@@ -169,7 +172,7 @@ async def resolved_routes(configured,deadline):
 async def complete(make_client,text,system,structured,parse_object,profile,state):
     from tbm_retry import retry_delay,schema_for
     coding=profile in ('code_generate','code_repair','code_review')
-    extract=profile in ('analytics','extract'); deadline=time.monotonic()+(110 if coding else 29 if extract else 68 if profile=='verify' else 70)
+    extract=profile in ('analytics','extract'); deadline=time.monotonic()+(110 if coding else 86 if extract else 68 if profile=='verify' else 70)
     configured=routes(); priorities=('cloudflare-text','tbm-tool-fast','tbm-tool-quality','gemini-text','huggingface-text','pollinations-text','openrouter-reserve') if extract else ('tbm-tool-quality','tbm-tool-fast','gemini-text','cloudflare-text','huggingface-text','pollinations-text','openrouter-reserve')
     if profile=='verify':
         priorities=('tbm-tool-quality','tbm-tool-fast','gemini-text','huggingface-text','openrouter-reserve','pollinations-text','cloudflare-text')
@@ -187,16 +190,17 @@ async def complete(make_client,text,system,structured,parse_object,profile,state
     configured.sort(key=lambda r:priorities.index(r.alias))
     tried=set();last=None;plain=set();short_retry=set()
     cap=650 if profile=="verify" else 1400 if extract else (4500 if structured else 3000)
+    if coding and not structured:cap=3800
     if profile=='code_review' or 'Верни JSON {"ok"' in system:cap=900
     if profile=='code_generate' and '"manifest"' in system:cap=1400
-    elif profile=='code_generate' and 'ровно один файл' in system:cap=2400
+    elif profile=='code_generate' and structured and 'ровно один файл' in system:cap=2400
     if profile=='code_repair':
         # Single-file patches need less output reservation than full project generation.
         try:repair=json.loads(text)
         except (ValueError,TypeError):repair=None
         if isinstance(repair,dict) and isinstance(repair.get('file'),dict):
             original=repair['file'].get('content','')
-            if isinstance(original,str):cap=min(cap,max(1000,(len(original.encode('utf-8'))+2)//3+650))
+            if isinstance(original,str):cap=min(cap,max(1000 if structured else 1500,(len(original.encode('utf-8'))+2)//3+(650 if structured else 900)))
     # Conservative estimate for Cyrillic and JSON; avoid logging content.
     input_estimate=max(1,(len((text+system).encode('utf-8'))+2)//3)+100
     if coding:
@@ -218,8 +222,14 @@ async def complete(make_client,text,system,structured,parse_object,profile,state
             for candidate in available:
                 wait=BUDGET.delay(candidate,estimate,time.monotonic())
                 log.info('TBM284 coding route=%s phase=%s reserve=%s wait=%.2fs',candidate.alias,profile,estimate,wait)
-        try:r,reservation=await BUDGET.acquire(available,estimate,deadline,headroom={"tbm-tool-quality":1800} if extract else None)
-        except TimeoutError as e:last=e;break
+        try:
+            admission_end=min(deadline-1,time.monotonic()+62) if extract else deadline
+            admission_started=time.monotonic()
+            r,reservation=await BUDGET.acquire(available,estimate,admission_end,headroom={"tbm-tool-quality":1800} if extract else None)
+            if extract:log.info('TBM286 admission route=%s waited=%.2fs',r.alias,time.monotonic()-admission_started)
+        except TimeoutError as e:
+            log.info('TBM286 quota unavailable profile=%s candidates=%s',profile,','.join(x.alias for x in available))
+            last=e;break
         tried.add(r.alias);state['attempts']+=1
         phase='transport';started=time.monotonic();actual=None;response_received=False;reserved_day=BUDGET.day
         try:
@@ -289,10 +299,11 @@ async def complete(make_client,text,system,structured,parse_object,profile,state
                 # Give other providers priority, but allow a short recovery if all else is unavailable.
                 tried.discard(r.alias)
     if last:raise last
+    if extract:raise QuotaUnavailable('Нет доступного маршрута извлечения')
     raise ValueError('Нет доступного маршрута ИИ')
 
 async def probe(make_client):
-    lines=['TBM 2.8.5 — проверка JSON (синтетический запрос, расходует квоту).']
+    lines=['TBM 2.8.6 — проверка JSON (синтетический запрос, расходует квоту).']
     configured=routes();resolved=await resolved_routes(configured,time.monotonic()+6)
     for r in configured:
         actual_route=next((x for x in resolved if x.alias==r.alias),None)
