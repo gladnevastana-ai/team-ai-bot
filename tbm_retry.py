@@ -42,7 +42,7 @@ def end_job(token):
 
 
 async def tool_completion(make_client,text,system,structured,parse_object,profile='standard'):
-    if os.getenv('TBM_ROUTER_V2','false').lower()=='true':
+    if profile in ('code_generate','code_repair','code_review') or os.getenv('TBM_ROUTER_V2','false').lower()=='true':
         from tbm_router28 import complete
         state=JOB_STATE.get() or {'attempts':0,'prompt_tokens':0,'completion_tokens':0}
         return await complete(make_client,text,system,structured,parse_object,profile,state)

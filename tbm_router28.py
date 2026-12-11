@@ -134,7 +134,7 @@ class Budget:
 BUDGET=Budget(DailyStore())
 
 def status_text():
-    BUDGET.rollover();BUDGET.refresh();now=time.monotonic(); lines=['TBM 2.8.3 — текстовые маршруты инструментов','OK/ошибки — за процесс; суточный учёт UTC в SQLite, входит в снимок памяти. Не баланс API.', 'Хранилище квот: '+('OK' if BUDGET.storage_ok else 'ошибка')]
+    BUDGET.rollover();BUDGET.refresh();now=time.monotonic(); lines=['TBM 2.8.4 — текстовые маршруты инструментов','OK/ошибки — за процесс; суточный учёт UTC в SQLite, входит в снимок памяти. Не баланс API.', 'Хранилище квот: '+('OK' if BUDGET.storage_ok else 'ошибка')]
     from tbm_memory import conflicted
     if conflicted():lines.append('Текстовые инструменты приостановлены: конфликт снимка памяти. /backup status')
     if os.getenv('TBM_TOOL_QUOTA_HOLD_DAY','').strip()==BUDGET.day.isoformat():lines.append('Инструменты приостановлены до следующего UTC-дня (защита после потери счётчиков).')
@@ -168,7 +168,8 @@ async def resolved_routes(configured,deadline):
 
 async def complete(make_client,text,system,structured,parse_object,profile,state):
     from tbm_retry import retry_delay,schema_for
-    extract=profile in ('analytics','extract'); deadline=time.monotonic()+(29 if extract else 15 if profile=='verify' else 70)
+    coding=profile in ('code_generate','code_repair','code_review')
+    extract=profile in ('analytics','extract'); deadline=time.monotonic()+(110 if coding else 29 if extract else 15 if profile=='verify' else 70)
     configured=routes(); priorities=('cloudflare-text','tbm-tool-fast','tbm-tool-quality','gemini-text','huggingface-text','pollinations-text','openrouter-reserve') if extract else ('tbm-tool-quality','tbm-tool-fast','gemini-text','cloudflare-text','huggingface-text','pollinations-text','openrouter-reserve')
     if profile=='verify':
         priorities=('tbm-tool-quality','tbm-tool-fast','gemini-text','huggingface-text','openrouter-reserve','pollinations-text','cloudflare-text')
@@ -178,13 +179,29 @@ async def complete(make_client,text,system,structured,parse_object,profile,state
         distinct=[r for r in configured if r.alias not in used]
         if distinct:configured=distinct
         else:configured=[r for r in configured if r.alias!='cloudflare-text'] or configured
+    if coding:
+        # Do not let slow generic reserves consume the repair budget.
+        configured=[r for r in configured if r.alias in ('tbm-tool-quality','tbm-tool-fast')]
     configured=await resolved_routes(configured,deadline)
     configured.sort(key=lambda r:priorities.index(r.alias))
     tried=set();last=None;plain=set();short_retry=set()
     cap=1200 if profile=="verify" else 1400 if extract else (4500 if structured else 3000)
-    if 'Верни JSON {"ok"' in system:cap=900
+    if profile=='code_review' or 'Верни JSON {"ok"' in system:cap=900
+    if profile=='code_repair':
+        # Single-file patches need less output reservation than full project generation.
+        try:repair=json.loads(text)
+        except (ValueError,TypeError):repair=None
+        if isinstance(repair,dict) and isinstance(repair.get('file'),dict):
+            original=repair['file'].get('content','')
+            if isinstance(original,str):cap=min(cap,max(1000,(len(original.encode('utf-8'))+2)//3+650))
     # Conservative estimate for Cyrillic and JSON; avoid logging content.
-    estimate=max(1,(len((text+system).encode('utf-8'))+2)//3)+cap+100
+    input_estimate=max(1,(len((text+system).encode('utf-8'))+2)//3)+100
+    if coding:
+        # Reserve a feasible output allowance, never bypass the TPM limiter.
+        cap=min(cap,8000-input_estimate)
+        if cap < (400 if profile=='code_review' else 800):
+            raise ValueError('Контекст проекта слишком велик для доступной квоты Groq; разделите задачу')
+    estimate=input_estimate+cap
     for _ in range(5):
         remaining=deadline-time.monotonic()
         available=[r for r in configured if r.alias not in tried and (r.alias not in ('openrouter-reserve','pollinations-text') or remaining>=5)]
@@ -192,6 +209,10 @@ async def complete(make_client,text,system,structured,parse_object,profile,state
             # Only select fast route when rolling budget allows; acquire still enforces quota.
             available.sort(key=lambda r:0 if r.alias=='tbm-tool-fast' else 1 if r.alias=='cloudflare-text' else 2)
         if not available:break
+        if coding:
+            for candidate in available:
+                wait=BUDGET.delay(candidate,estimate,time.monotonic())
+                log.info('TBM284 coding route=%s phase=%s reserve=%s wait=%.2fs',candidate.alias,profile,estimate,wait)
         try:r,reservation=await BUDGET.acquire(available,estimate,deadline)
         except TimeoutError as e:last=e;break
         tried.add(r.alias);state['attempts']+=1
@@ -206,7 +227,7 @@ async def complete(make_client,text,system,structured,parse_object,profile,state
                 if schema:params['response_format']={'type':'json_schema','json_schema':{'name':'tbm_result','strict':True,'schema':schema}}
                 elif use_schema:params['response_format']={'type':'json_object'}
             # External providers may not support JSON mode. Parse and validate locally instead.
-            timeout=min(20 if extract else 9 if profile=='verify' else 30,deadline-time.monotonic())
+            timeout=min(35 if coding else 20 if extract else 9 if profile=='verify' else 30,deadline-time.monotonic())
             if timeout<=0:raise TimeoutError('deadline')
             if r.alias=='pollinations-text':
                 if structured and enabled('TBM_POLLINATIONS_JSON_MODE'):params['response_format']={'type':'json_object'}
@@ -235,7 +256,7 @@ async def complete(make_client,text,system,structured,parse_object,profile,state
             last=e; status=getattr(e,'status_code',None); status=200 if status is None and response_received else status; delay=retry_delay(e) if status==429 else None
             cooldown=max(1,delay+0.6) if delay is not None else (60 if status==429 else 300 if status in (401,402,403,404) else 15 if isinstance(e,TimeoutError) or type(e).__name__ in ('APITimeoutError','APIConnectionError','ReadTimeout','ConnectError') or status in (500,502,503,504) else 0)
             phase=getattr(e,'phase',phase)
-            if status==400 and structured and r.tpm and profile in ('verify','analytics','extract'):
+            if status==400 and structured and r.tpm and (coding or profile in ('verify','analytics','extract')):
                 # Explicit schema failures can contain a complete answer rejected solely for encoding.
                 recovered=failed_generation(e)
                 if recovered:
@@ -262,7 +283,7 @@ async def complete(make_client,text,system,structured,parse_object,profile,state
     raise ValueError('Нет доступного маршрута ИИ')
 
 async def probe(make_client):
-    lines=['TBM 2.8.3 — проверка JSON (синтетический запрос, расходует квоту).']
+    lines=['TBM 2.8.4 — проверка JSON (синтетический запрос, расходует квоту).']
     configured=routes();resolved=await resolved_routes(configured,time.monotonic()+6)
     for r in configured:
         actual_route=next((x for x in resolved if x.alias==r.alias),None)

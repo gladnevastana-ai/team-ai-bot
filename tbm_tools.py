@@ -41,13 +41,20 @@ def project_zip(plan):
     with zipfile.ZipFile(buf,'w',zipfile.ZIP_DEFLATED) as z:
         for idx,item in enumerate(files,1):
             name=item['path']; text=item['content']; p=PurePosixPath(name)
-            if not isinstance(text,str) or not re.fullmatch(r'[A-Za-z0-9_./-]{1,120}',name) or p.is_absolute() or '..' in p.parts or any(a.startswith('.') for a in p.parts) or p.suffix.lower() not in {'.py','.js','.ts','.json','.md','.txt','.yaml','.yml','.html','.css','.toml','.sh'} or str(p) in seen: raise ValueError(f'Файл №{idx}: недопустимый путь, расширение или дубликат; используй уникальные относительные ASCII-пути с разрешённым расширением .py/.js/.ts/.json/.md/.txt/.yaml/.yml/.html/.css/.toml/.sh')
-            seen.add(str(p)); total+=len(text.encode())
+            # Reject aliases and Windows extraction collisions, not merely traversal.
+            canonical=str(p).casefold()
+            reserved={'con','prn','aux','nul',*(f'com{i}' for i in range(1,10)),*(f'lpt{i}' for i in range(1,10))}
+            invalid_part=any(a.startswith('.') or a.endswith('.') or a.split('.')[0].casefold() in reserved or a.casefold() in {'secrets','credentials'} for a in p.parts)
+            collision=any(canonical==a or canonical.startswith(a+'/') or a.startswith(canonical+'/') for a in seen)
+            if not isinstance(text,str) or not re.fullmatch(r'[A-Za-z0-9_./-]{1,120}',name) or str(p)!=name or p.is_absolute() or invalid_part or p.suffix.lower() not in {'.py','.js','.ts','.json','.md','.txt','.yaml','.yml','.html','.css','.toml','.sh'} or collision: raise ValueError(f'Файл №{idx}: недопустимый путь, расширение или дубликат; используй уникальные относительные ASCII-пути с разрешённым расширением .py/.js/.ts/.json/.md/.txt/.yaml/.yml/.html/.css/.toml/.sh')
+            seen.add(canonical); total+=len(text.encode())
             if total>200000: raise ValueError('Проект больше 200 КБ')
-            if p.suffix=='.py':
-                try: ast.parse(text)
+            if p.suffix.lower()=='.py':
+                try:
+                    tree=ast.parse(text,feature_version=(3,12))
+                    compile(tree,name,'exec',dont_inherit=True)  # compile only, no execution
                 except SyntaxError as e: raise SyntaxError(f'Файл №{idx}: Python SyntaxError, строка {e.lineno}') from None
-            if p.suffix=='.json':
+            if p.suffix.lower()=='.json':
                 try: json.loads(text)
                 except json.JSONDecodeError as e: raise ValueError(f'Файл №{idx}: JSON SyntaxError, строка {e.lineno}') from None
             z.writestr(str(p),text)

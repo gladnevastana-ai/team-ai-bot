@@ -10,7 +10,7 @@ from telegram import BotCommand, Update
 import time
 import tbm_memory as memory
 from tbm_tools import audit_zip, project_zip, research, summarize_chunks
-from tbm_agents import reviewed_project, autonomous, PARTIAL_PREFIX
+from tbm_agents import reviewed_project, autonomous, PARTIAL_PREFIX, ProjectIncomplete
 from tbm_analytics import research_analytics_workbook, is_analytics_research, build_research_report
 from tbm_tools import research_direct, research_wide
 from tbm_retry import begin_job, end_job
@@ -129,7 +129,7 @@ async def handle(update,context,selected=None,argument=None):
                 else:await reply(m,await summarize_chunks(task,content,ask))
         else:
             cmd=selected or m.text.split()[0].split('@')[0].lower();arg=argument if argument is not None else ' '.join(context.args or [])
-            if cmd=='/office':await m.reply_text('TBM 2.8.3 Stability & Intelligence Fix\nДля редактирования фото отправьте его с подписью /editphoto описание.\nПишите обычными словами: создай Excel, найди в интернете, нарисуй изображение.\nОтправьте XLSX, CSV, DOCX, PPTX, PDF или TXT с заданием в подписи.\nДля правки: подпись /edit задание\nСоздание: /xlsx, /docx, /pptx, /pdf, /csv + задание\n/search запрос — поиск\n/image описание — картинка\n/status — диагностика\n/review задание — ответ с повторной проверкой\n/remember текст — запомнить заметку\n/memory — список заметок\n/forget номер или all — удалить заметки\n/backup — сохранить зашифрованную копию\n/project — создать ZIP-проект\n/researchxlsx, /researchdocx, /researchpdf — поиск с отчётом\nZIP с подписью — анализ исходников без запуска\n/auto задание — планирование, этапы и проверка')
+            if cmd=='/office':await m.reply_text('TBM 2.8.4 Reliability & Coding Fix\nДля редактирования фото отправьте его с подписью /editphoto описание.\nПишите обычными словами: создай Excel, найди в интернете, нарисуй изображение.\nОтправьте XLSX, CSV, DOCX, PPTX, PDF или TXT с заданием в подписи.\nДля правки: подпись /edit задание\nСоздание: /xlsx, /docx, /pptx, /pdf, /csv + задание\n/search запрос — поиск\n/image описание — картинка\n/status — диагностика\n/review задание — ответ с повторной проверкой\n/remember текст — запомнить заметку\n/memory — список заметок\n/forget номер или all — удалить заметки\n/backup — сохранить зашифрованную копию\n/project — создать ZIP-проект\n/researchxlsx, /researchdocx, /researchpdf — поиск с отчётом\nZIP с подписью — анализ исходников без запуска\n/auto задание — планирование, этапы и проверка')
             elif cmd in {'/remember','/memory','/forget'}:
                 action={'/remember':'add','/memory':'list','/forget':'delete'}[cmd]
                 notes=await asyncio.to_thread(memory.note_op,update.effective_user.id,action,arg)
@@ -159,7 +159,7 @@ async def handle(update,context,selected=None,argument=None):
                     async with httpx.AsyncClient(timeout=5) as c:
                         r=await c.get('http://127.0.0.1:4000/v1/models',headers={'Authorization':'Bearer '+os.environ['LITELLM_MASTER_KEY']});r.raise_for_status(); names=', '.join(x['id'] for x in r.json()['data'])
                 except Exception:names='маршрутизатор недоступен'
-                await m.reply_text('TBM 2.8.3 Stability & Intelligence Fix\nМаршруты: '+names+'\nTavily: '+('настроен' if os.getenv('TAVILY_API_KEY') else 'нет ключа')+'\nCloudflare: '+('настроен' if os.getenv('CLOUDFLARE_API_TOKEN') and os.getenv('CLOUDFLARE_ACCOUNT_ID') else 'нет ключа')+'\nПопыток генерации сегодня (с запуска): '+str(usage())+'\n'+memory.status()+'\nРежим: '+('webhook' if os.getenv('TBM_WEBHOOK')=='true' else 'polling')+'\nНаличие маршрута не подтверждает квоту API.')
+                await m.reply_text('TBM 2.8.4 Reliability & Coding Fix\nМаршруты: '+names+'\nTavily: '+('настроен' if os.getenv('TAVILY_API_KEY') else 'нет ключа')+'\nCloudflare: '+('настроен' if os.getenv('CLOUDFLARE_API_TOKEN') and os.getenv('CLOUDFLARE_ACCOUNT_ID') else 'нет ключа')+'\nПопыток генерации сегодня (с запуска): '+str(usage())+'\n'+memory.status()+'\nРежим: '+('webhook' if os.getenv('TBM_WEBHOOK')=='true' else 'polling')+'\nНаличие маршрута не подтверждает квоту API.')
             elif not arg:await m.reply_text('Добавьте задание после команды. /office — справка.')
             elif cmd=='/review':
                 draft=await ask(arg,'Реши задачу на русском. Для кода укажи проверки и ограничения. Не утверждай, что запускал код или проверял источники, если не запускал.')
@@ -178,7 +178,11 @@ async def handle(update,context,selected=None,argument=None):
                     await reply(m,answer+'\n\nИсточники поиска:\n'+'\n'.join(x['url'] for x in sources))
             elif cmd=='/project':
                 await m.reply_text('Готовлю исходники и проверяю синтаксис…')
-                data=await reviewed_project(arg,ask,m.reply_text)
+                try:
+                    data=await reviewed_project(arg,ask,m.reply_text,phase_ask=ask)
+                except ProjectIncomplete as e:
+                    await m.reply_document(e.data,filename='TBM_project_DRAFT.zip',caption='ЧЕРНОВИК: проверка не завершена. Не используйте в production. Код и тесты не запускались.')
+                    raise ApplicationHandlerStop
                 await m.reply_document(data,filename='TBM_project.zip',caption='Синтаксис, ограниченная статическая и модельная проверка пройдены; код и тесты не запускались.')
             elif cmd=='/auto':
                 output,result,sources=await autonomous(arg,ask,m.reply_text)
@@ -278,7 +282,7 @@ def install():
             self.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,auto_handle),group=-101)
             self.add_handler(CommandHandler(['office','status','providers','xlsx','docx','pptx','pdf','csv','search','image','review','remember','memory','forget','backup','project','researchxlsx','researchdocx','researchpdf','auto'],handle),group=-100)
             self.add_handler(MessageHandler(filters.Document.FileExtension('xlsx') | filters.Document.FileExtension('csv') | filters.Document.FileExtension('docx') | filters.Document.FileExtension('pptx') | filters.Document.FileExtension('pdf') | filters.Document.FileExtension('txt') | filters.Document.FileExtension('zip'),handle),group=-100)
-            log.info('TBM 2.8.3 Stability & Intelligence Fix handlers registered')
+            log.info('TBM 2.8.4 Reliability & Coding Fix handlers registered')
         result=await original(self)
         if memory.enabled() and self.job_queue and not self.job_queue.get_jobs_by_name('tbm_snapshot'):
             self.job_queue.run_repeating(memory.backup_job,interval=60,first=15,name='tbm_snapshot')

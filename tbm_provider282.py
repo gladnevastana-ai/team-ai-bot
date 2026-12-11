@@ -43,7 +43,12 @@ def object_reply(raw,parser,system='',profile='standard'):
             if isinstance(item,dict) and isinstance(item.get('id'),str) and re.fullmatch(r'[1-9][0-9]{0,2}',item['id']):
                 item={**item,'id':int(item['id'])}
             repaired.append(item)
-            if not isinstance(item,dict) or type(item.get('id')) is not int or item['id']<1:continue
+            if not isinstance(item,dict):continue
+            # Extraction may recover a missing ID only against actual batch evidence.
+            # Do not repair boolean IDs or weaken the verifier's required integer ID.
+            if type(item.get('id')) is not int or item['id']<1:
+                if key=='rows' and item.get('id') is None and isinstance(item.get('name'),str) and item['name'].strip() and isinstance(item.get('quote'),str) and item['quote'].strip():valid_count+=1
+                continue
             if key=='checks' and (item.get('verdict') not in ('relevant','uncertain','irrelevant') or not isinstance(item.get('quote'),str)):continue
             if key=='rows' and not isinstance(item.get('name'),str):continue
             valid_count+=1

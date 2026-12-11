@@ -9,7 +9,7 @@ from collections import defaultdict, Counter
 from statistics import mean, median
 from urllib.parse import urlsplit
 from tbm_quality import unique_sources, normalized, capacity_status
-from tbm_deep import facts, by_phone, catalog_blocks, useful_excerpt, main_section
+from tbm_deep import facts, by_phone, BY_PHONE, catalog_blocks, useful_excerpt, main_section
 
 log = logging.getLogger('tbm.analytics')
 UNKNOWN = 'Не указано'
@@ -111,6 +111,22 @@ def anchored(value, source):
     return ''
 
 
+def anchored_phone(value, source):
+    literal=anchored(value,source)
+    if literal:return literal
+    # Accept only equivalent, valid Belarus phone formatting, and return source text.
+    raw=text(value,80).strip('`* ')
+    if not by_phone(raw):return ''
+    def canonical_phone(v):
+        digits=re.sub(r'\D','',v)
+        return '375'+digits[2:] if digits.startswith('80') else digits
+    wanted=canonical_phone(raw)
+    for match in BY_PHONE.finditer(source):
+        actual=match[0]
+        if by_phone(actual) and canonical_phone(actual)==wanted:return actual
+    return ''
+
+
 def named_mentions(source):
     out={}
     for field in ('title','content'):
@@ -209,7 +225,7 @@ def extraction_row(raw,local_to_global,local_sources,minimum,limit):
     result=extract_row(raw,local_sources,minimum,limit)
     if result is None:
         reason=rejection_reason(raw,local_sources)
-        if reason in ('source_id','name_not_in_source') and type(sid) is int:
+        if reason in ('source_id','name_not_in_source') and (type(sid) is int or (sid is None and anchored(raw.get('name'),text(raw.get('quote'),500)))):
             # Never guess from just a name or assign facts from a different page.
             candidates=[i for i,s in local_sources.items() if (anchored(raw.get('name'),s['content']) or anchored(raw.get('name'),s['title'])) and anchored(raw.get('quote'),s['content'])]
             if len(candidates)==1:
@@ -227,7 +243,7 @@ def extract_row(raw, batch_by_id, minimum, limit):
     # but must not be a heading of a directory or a generic search results page.
     if (name==source['title'] and DIRECTORY.search(name)) or key_name(name) in GENERIC_NAMES or re.search(r'^(?:каталог|поиск|биржа|список|топ[- ]?\d+|тендеры|объявления|прайс-лист|актуальные предложения)\b',name,re.I):return None
     primary=source['content'] if DIRECTORY.search(source['title']) else main_section(source['content'])
-    fields=[anchored(raw.get(k),primary) for k in ('capacity','tariff','phone','conditions')]
+    fields=[anchored_phone(raw.get(k),primary) if k=='phone' else anchored(raw.get(k),primary) for k in ('capacity','tariff','phone','conditions')]
     if primary!=source['content'] and not (anchored(name,primary) or anchored(name,source['title'])):fields=['','','','']
     if fields[2] and (len(re.sub(r'\D','',fields[2]))<7 or not re.fullmatch(r'[+0-9() .-]{7,40}',fields[2])):fields[2]=''
     if fields[2] and re.search(r'беларус|минск|\+375',source['title']+' '+source['content'],re.I) and not by_phone(fields[2]):fields[2]=''
@@ -460,7 +476,7 @@ async def research_analytics_workbook(task,ask,progress,research,*,generic=False
         try:
             # The full source is preserved locally; the model gets bounded snippets.
             payload={'task':task[:450],'sources':[{'id':i,'title':s['title'],'content':useful_excerpt(s['content'],generic,(1500 if retry else 1050))} for i,s in batch_by_id.items()]}
-            answer=await asyncio.wait_for(ask(json.dumps(payload,ensure_ascii=False,separators=(',',':')),system+' id — ровно номер из текущей группы sources, целое число, не придумывай номера. Копируй точные имена и поля.',True),timeout=min(32,remaining))
+            answer=await asyncio.wait_for(ask(json.dumps(payload,ensure_ascii=False,separators=(',',':')),system+' Допустимые id в этой группе: '+', '.join(map(str,mapping))+'. id — ровно номер из текущей группы sources, целое число, не придумывай номера. Копируй точные имена и поля.',True),timeout=min(32,remaining))
             from tbm_provider282 import object_reply
             from tbm_agents import parse_object
             obj=object_reply(answer,parse_object,system,'analytics'); values=obj.get('rows')
