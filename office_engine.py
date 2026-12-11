@@ -116,7 +116,7 @@ def build(ext,plan,target,source=None):
         if source and (len(w.worksheets)>20 or sum(s.max_row*s.max_column for s in w.worksheets)>100000):raise ValueError('Таблица слишком велика для редактирования')
         if not source:
             sheets=plan.get('sheets',[])
-            if not isinstance(sheets,list) or not 1<=len(sheets)<=10:raise ValueError('Нужно от 1 до 10 листов')
+            if not isinstance(sheets,list) or not 1<=len(sheets)<=(11 if plan.get("research_report") is True else 10):raise ValueError('Нужно от 1 до 10 листов')
             w.remove(w.active)
             for item in sheets:
                 s=w.create_sheet(str(item['name'])[:31]); rr=rows(item['rows'])

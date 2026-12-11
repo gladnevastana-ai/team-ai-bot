@@ -29,6 +29,9 @@ async def ask(text,system,structured=False,profile="standard"):
 async def ask_extract(text,system,structured=False):
     return await ask(text,system,structured,profile="analytics")
 
+async def ask_verify(text,system,structured=False):
+    return await ask(text,system,structured,profile="verify")
+
 async def reply(m,text):
     from tbm_retry import readable_text
     text=readable_text(text)
@@ -89,7 +92,7 @@ async def send_analytics(m,arg,sources=None,ai_enabled=True):
             if len(names)==1:candidates.append((names[0][0],source['url']))
         expanded=unique_sources(await contact_search(base,candidates))[:64]
         return await enrich_sources(expanded)
-    plan=await research_analytics_workbook(arg,ask_extract,m.reply_text,source_search,generic=not bool(re.search(r'грузоперевоз|перевозчик|грузов\w*\s+(?:транспорт|автомобил)',arg,re.I)),ai_enabled=ai_enabled)
+    plan=await research_analytics_workbook(arg,ask_extract,m.reply_text,source_search,generic=not bool(re.search(r'грузоперевоз|перевозчик|грузов\w*\s+(?:транспорт|автомобил)',arg,re.I)),ai_enabled=ai_enabled,verify=ask_verify if os.getenv("TBM_ROUTER_V2", "false").lower()=="true" else None)
     meta=plan['meta']
     with tempfile.TemporaryDirectory() as d:
         target=Path(d)/'TBM_research.xlsx'
@@ -129,7 +132,7 @@ async def handle(update,context,selected=None,argument=None):
                 else:await reply(m,await summarize_chunks(task,content,ask))
         else:
             cmd=selected or m.text.split()[0].split('@')[0].lower();arg=argument if argument is not None else ' '.join(context.args or [])
-            if cmd=='/office':await m.reply_text('TBM 2.8 MultiProvider & Intelligence\nДля редактирования фото отправьте его с подписью /editphoto описание.\nПишите обычными словами: создай Excel, найди в интернете, нарисуй изображение.\nОтправьте XLSX, CSV, DOCX, PPTX, PDF или TXT с заданием в подписи.\nДля правки: подпись /edit задание\nСоздание: /xlsx, /docx, /pptx, /pdf, /csv + задание\n/search запрос — поиск\n/image описание — картинка\n/status — диагностика\n/review задание — ответ с повторной проверкой\n/remember текст — запомнить заметку\n/memory — список заметок\n/forget номер или all — удалить заметки\n/backup — сохранить зашифрованную копию\n/project — создать ZIP-проект\n/researchxlsx, /researchdocx, /researchpdf — поиск с отчётом\nZIP с подписью — анализ исходников без запуска\n/auto задание — планирование, этапы и проверка')
+            if cmd=='/office':await m.reply_text('TBM 2.8.1 Professional Verification & Ranking\nДля редактирования фото отправьте его с подписью /editphoto описание.\nПишите обычными словами: создай Excel, найди в интернете, нарисуй изображение.\nОтправьте XLSX, CSV, DOCX, PPTX, PDF или TXT с заданием в подписи.\nДля правки: подпись /edit задание\nСоздание: /xlsx, /docx, /pptx, /pdf, /csv + задание\n/search запрос — поиск\n/image описание — картинка\n/status — диагностика\n/review задание — ответ с повторной проверкой\n/remember текст — запомнить заметку\n/memory — список заметок\n/forget номер или all — удалить заметки\n/backup — сохранить зашифрованную копию\n/project — создать ZIP-проект\n/researchxlsx, /researchdocx, /researchpdf — поиск с отчётом\nZIP с подписью — анализ исходников без запуска\n/auto задание — планирование, этапы и проверка')
             elif cmd in {'/remember','/memory','/forget'}:
                 action={'/remember':'add','/memory':'list','/forget':'delete'}[cmd]
                 notes=await asyncio.to_thread(memory.note_op,update.effective_user.id,action,arg)
@@ -148,7 +151,7 @@ async def handle(update,context,selected=None,argument=None):
                     async with httpx.AsyncClient(timeout=5) as c:
                         r=await c.get('http://127.0.0.1:4000/v1/models',headers={'Authorization':'Bearer '+os.environ['LITELLM_MASTER_KEY']});r.raise_for_status(); names=', '.join(x['id'] for x in r.json()['data'])
                 except Exception:names='маршрутизатор недоступен'
-                await m.reply_text('TBM 2.8 MultiProvider & Intelligence\nМаршруты: '+names+'\nTavily: '+('настроен' if os.getenv('TAVILY_API_KEY') else 'нет ключа')+'\nCloudflare: '+('настроен' if os.getenv('CLOUDFLARE_API_TOKEN') and os.getenv('CLOUDFLARE_ACCOUNT_ID') else 'нет ключа')+'\nПопыток генерации сегодня (с запуска): '+str(usage())+'\n'+memory.status()+'\nРежим: '+('webhook' if os.getenv('TBM_WEBHOOK')=='true' else 'polling')+'\nНаличие маршрута не подтверждает квоту API.')
+                await m.reply_text('TBM 2.8.1 Professional Verification & Ranking\nМаршруты: '+names+'\nTavily: '+('настроен' if os.getenv('TAVILY_API_KEY') else 'нет ключа')+'\nCloudflare: '+('настроен' if os.getenv('CLOUDFLARE_API_TOKEN') and os.getenv('CLOUDFLARE_ACCOUNT_ID') else 'нет ключа')+'\nПопыток генерации сегодня (с запуска): '+str(usage())+'\n'+memory.status()+'\nРежим: '+('webhook' if os.getenv('TBM_WEBHOOK')=='true' else 'polling')+'\nНаличие маршрута не подтверждает квоту API.')
             elif not arg:await m.reply_text('Добавьте задание после команды. /office — справка.')
             elif cmd=='/review':
                 draft=await ask(arg,'Реши задачу на русском. Для кода укажи проверки и ограничения. Не утверждай, что запускал код или проверял источники, если не запускал.')
@@ -267,7 +270,7 @@ def install():
             self.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,auto_handle),group=-101)
             self.add_handler(CommandHandler(['office','status','providers','xlsx','docx','pptx','pdf','csv','search','image','review','remember','memory','forget','backup','project','researchxlsx','researchdocx','researchpdf','auto'],handle),group=-100)
             self.add_handler(MessageHandler(filters.Document.FileExtension('xlsx') | filters.Document.FileExtension('csv') | filters.Document.FileExtension('docx') | filters.Document.FileExtension('pptx') | filters.Document.FileExtension('pdf') | filters.Document.FileExtension('txt') | filters.Document.FileExtension('zip'),handle),group=-100)
-            log.info('TBM 2.8 MultiProvider & Intelligence handlers registered')
+            log.info('TBM 2.8.1 Professional Verification & Ranking handlers registered')
         result=await original(self)
         if memory.enabled() and self.job_queue and not self.job_queue.get_jobs_by_name('tbm_snapshot'):
             self.job_queue.run_repeating(memory.backup_job,interval=60,first=15,name='tbm_snapshot')

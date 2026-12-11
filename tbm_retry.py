@@ -23,6 +23,7 @@ def schema_for(system):
     string={'type':'string'}
     if '"rows":[{"id"' in system or 'Извлеки данные только' in system or system=='extract':
         return obj({'rows':{'type':'array','items':obj({'id':{'type':'integer'},**{k:string for k in ('name','capacity','tariff','phone','conditions','quote')}})}})
+    if '"checks"' in system:return obj({'checks':{'type':'array','items':obj({'id':{'type':'integer'},'verdict':{'type':'string','enum':['relevant','uncertain','irrelevant']},'quote':string})}})
     if '"files"' in system:return obj({'files':{'type':'array','items':obj({'path':string,'content':string})}})
     if '"ok"' in system and '"issues"' in system:return obj({'ok':{'type':'boolean'},'issues':{'type':'array','items':string}})
     return None

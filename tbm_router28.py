@@ -3,6 +3,7 @@ No paid model fallback; account-level billing controls remain the administrator'
 """
 import asyncio, json, os, re, time, logging
 from collections import defaultdict, deque
+from datetime import datetime, timezone
 from dataclasses import dataclass
 def AsyncOpenAI(**kwargs):
     from openai import AsyncOpenAI as Client
@@ -25,14 +26,25 @@ def routes():
     if enabled('TBM_POLLINATIONS_CREDITS_ONLY') and os.getenv('POLLINATIONS_API_KEY'):
         out.append(Route('pollinations-text','openai/gpt-oss-20b','POLLINATIONS_API_KEY','https://gen.pollinations.ai/v1'))
     if enabled('TBM_GEMINI_FREE_CONFIRMED') and (os.getenv('GEMINI_KEY_1') or os.getenv('GEMINI_API_TOKEN')):
-        out.append(Route('gemini-text','gemini-2.5-flash','GEMINI_KEY_1' if os.getenv('GEMINI_KEY_1') else 'GEMINI_API_TOKEN','https://generativelanguage.googleapis.com/v1beta/openai/'))
+        out.append(Route('gemini-text',os.getenv('TBM_GEMINI_MODEL','gemini-2.5-flash'),'GEMINI_KEY_1' if os.getenv('GEMINI_KEY_1') else 'GEMINI_API_TOKEN','https://generativelanguage.googleapis.com/v1beta/openai/'))
     return out
 
 # Process-local rolling reservation, not the provider's authoritative accounting.
 # Retain reservations after timeouts because the upstream may still have billed tokens.
 class Budget:
-    def __init__(self):self.history=defaultdict(deque);self.cooldown={};self.stats=defaultdict(lambda:{'ok':0,'fail':0});self.lock=asyncio.Lock()
+    def __init__(self):self.history=defaultdict(deque);self.cooldown={};self.stats=defaultdict(lambda:{'ok':0,'fail':0});self.lock=asyncio.Lock();self.daily=defaultdict(int);self.day=None
+    def daily_limit(self,r):
+        # Optional local request ceiling, NOT a provider credit/billing limit.
+        key='TBM_DAILY_'+r.alias.upper().replace('-','_')
+        try:return max(0,int(os.getenv(key,'0')))
+        except ValueError:return 0
+    def rollover(self):
+        day=datetime.now(timezone.utc).date()
+        if self.day!=day:self.daily.clear();self.day=day
     def delay(self,r,amount,now):
+        self.rollover()
+        limit=self.daily_limit(r)
+        if limit and self.daily[r.alias]>=limit:return float('inf')
         q=self.history[r.alias]
         while q and q[0][0]+60<=now:q.popleft()
         wait=max(0,self.cooldown.get(r.alias,0)-now)
@@ -51,6 +63,7 @@ class Budget:
                 waits=[(self.delay(r,amount,now),r) for r in candidates]
                 for delay,r in waits:
                     if delay<=0:
+                        self.daily[r.alias]+=1
                         reservation=[now,amount] if r.tpm else None
                         if reservation is not None:self.history[r.alias].append(reservation)
                         return r,reservation
@@ -67,10 +80,10 @@ class Budget:
 BUDGET=Budget()
 
 def status_text():
-    now=time.monotonic(); lines=['TBM 2.8 — текстовые маршруты инструментов','Статистика с запуска; наличие ключа не подтверждает доступность или остаток квоты.']
+    BUDGET.rollover();now=time.monotonic(); lines=['TBM 2.8.1 — текстовые маршруты инструментов','Статистика с запуска; наличие ключа не подтверждает доступность или остаток квоты.']
     for r in routes():
         s=BUDGET.stats[r.alias]; pause=max(0,int(BUDGET.cooldown.get(r.alias,0)-now))
-        lines.append(f'{r.alias}: {r.model}; OK {s["ok"]}, ошибок {s["fail"]}, пауза {pause} с')
+        lines.append(f'{r.alias}: {r.model}; OK {s["ok"]}, ошибок {s["fail"]}, пауза {pause} с; запросов сегодня (процесс) {BUDGET.daily[r.alias]}')
     active={r.alias for r in routes()}
     for alias in ('cloudflare-text','huggingface-text','pollinations-text','gemini-text'):
         if alias not in active:lines.append(alias+': выключен (проверьте ключ и разрешающий флаг)')
@@ -81,9 +94,13 @@ async def complete(make_client,text,system,structured,parse_object,profile,state
     from tbm_retry import retry_delay,schema_for
     extract=profile in ('analytics','extract'); deadline=time.monotonic()+(29 if extract else 70)
     configured=routes(); priorities=('cloudflare-text','tbm-tool-fast','gemini-text','huggingface-text','pollinations-text','tbm-tool-quality','openrouter-reserve') if extract else ('tbm-tool-quality','openrouter-reserve','gemini-text','tbm-tool-fast','cloudflare-text','huggingface-text','pollinations-text')
+    if profile=='verify':
+        priorities=('tbm-tool-quality','pollinations-text','tbm-tool-fast','openrouter-reserve','gemini-text','huggingface-text','cloudflare-text')
+        # Never use the primary extraction provider as the independent reviewer.
+        configured=[r for r in configured if r.alias!='cloudflare-text']
     configured.sort(key=lambda r:priorities.index(r.alias))
     tried=set();last=None;plain=set();short_retry=set()
-    cap=1400 if extract else (4500 if structured else 3000)
+    cap=900 if profile=="verify" else 1400 if extract else (4500 if structured else 3000)
     if 'Верни JSON {"ok"' in system:cap=900
     # Conservative estimate for Cyrillic and JSON; avoid logging content.
     estimate=max(1,(len((text+system).encode('utf-8'))+2)//3)+cap+100
@@ -132,7 +149,7 @@ async def complete(make_client,text,system,structured,parse_object,profile,state
     raise ValueError('Нет доступного маршрута ИИ')
 
 async def probe(make_client):
-    lines=['TBM 2.8 — проверка настроенных маршрутов (синтетический запрос, расходует квоту).']
+    lines=['TBM 2.8.1 — проверка настроенных маршрутов (синтетический запрос, расходует квоту).']
     for r in routes():
         reservation=None; attempted=False
         try:
