@@ -17,7 +17,7 @@ MATCH = 'Совпадение по известным числовым крит�
 REVIEW = 'Требуется уточнение'
 REJECT = 'Не соответствует'
 MAX_SOURCES = 68
-MAX_SECONDS = 300
+MAX_SECONDS = 420
 BATCH = 4
 HEADER = ['Название / предложение','Характеристики / тоннаж','Цена / тариф (исходный)','Телефон','Условия','Статус','ID источника','URL','Выдержка','Способ извлечения','Следующее действие']
 # Deliberately narrow: a formal name or a name explicitly introduced as a company.
@@ -448,6 +448,7 @@ async def research_analytics_workbook(task,ask,progress,research,*,generic=False
     try:budget=max(180,min(420,int(os.getenv('TBM_RESEARCH_SECONDS',str(MAX_SECONDS)))))
     except ValueError:budget=MAX_SECONDS
     deadline=started+budget
+    verify_budget=min(150,max(55,round(budget*.36))) if verify else 0
     await progress('Этап 1/4: расширенный поиск источников…')
     raw=await asyncio.wait_for(research(task,ask),timeout=65)
     sources=unique_sources([{'title':text(s.get('title'),200),'url':safe_url(s.get('url')),'content':text(s.get('content'),1800), 'page_content':text(s.get('page_content'),12000)} for s in raw if isinstance(s,dict) and safe_url(s.get('url'))])[:MAX_SOURCES]
@@ -494,16 +495,24 @@ async def research_analytics_workbook(task,ask,progress,research,*,generic=False
     if ai_enabled:
         order=sorted(range(1,len(sources)+1),key=lambda i:(not bool(named_mentions(sources[i-1])), -sum(bool(v) for v in facts(sources[i-1]['content'],generic)),i))
         batch_size=3 if os.getenv("TBM_ROUTER_V2", "false").lower()=="true" else BATCH
-        for offset in range(0,len(sources),batch_size):
-            if time.monotonic()>=deadline-(95 if verify else 35):deadline_hit=True;break
-            await batch(order[offset:offset+batch_size],stop_at=deadline-(95 if verify else 35))
-            if offset and offset%20==0:await progress(f'Извлечение: рассмотрено {len(attempted)} из {len(sources)} источников.')
+        offset=0; next_progress=20; adaptive=os.getenv("TBM_ROUTER_V2", "false").lower()=="true"
+        while offset<len(sources):
+            if time.monotonic()>=deadline-(verify_budget+20 if verify else 35):deadline_hit=True;break
+            group=order[offset:offset+batch_size];before=failures
+            await batch(group,stop_at=deadline-(verify_budget+20 if verify else 35))
+            offset+=len(group)
+            if adaptive:
+                # Shrink subsequent prompts after errors, never lose the source IDs.
+                batch_size=2 if failures>before else 3
+            if offset>=next_progress:
+                await progress(f'Извлечение: рассмотрено {len(attempted)} из {len(sources)} источников.')
+                next_progress+=20
         # Retry missing sources in smaller groups, prioritizing those with explicit names.
         missing=[i for i in range(1,len(sources)+1) if not any(r[6]==i for r in records)]
         missing.sort(key=lambda i:(i in attempted,not bool(named_mentions(sources[i-1])),i))
         for offset in range(0,min(len(missing),12),2):
-            if time.monotonic()>=deadline-(80 if verify else 1):deadline_hit=True;break
-            await batch(missing[offset:offset+2],True,stop_at=deadline-(80 if verify else 1))
+            if time.monotonic()>=deadline-(verify_budget+5 if verify else 1):deadline_hit=True;break
+            await batch(missing[offset:offset+2],True,stop_at=deadline-(verify_budget+5 if verify else 1))
     await progress('Этап 3/4: фильтрация, уточнение контактов и проверка организаций…')
     prepared=None; verification=None
     if verify is not None and ai_enabled:
@@ -532,7 +541,7 @@ async def research_analytics_workbook(task,ask,progress,research,*,generic=False
                 else:names.add(k);identities[ident]=r;representatives.append(r)
             return representatives,alternates
         prepared=prepare()
-        if enrich_candidates is not None and deadline-time.monotonic()>80:
+        if enrich_candidates is not None and deadline-time.monotonic()>verify_budget+5:
             # Target missing facts after grouping; never use marketplace pages as official domains.
             candidates=[];seen_domains=set()
             for r in prepared[0]:
@@ -543,18 +552,18 @@ async def research_analytics_workbook(task,ask,progress,research,*,generic=False
                 if len(candidates)>=4:break
             if candidates:
                 try:
-                    extra=await asyncio.wait_for(enrich_candidates(sources,candidates),timeout=min(14,max(1,deadline-time.monotonic()-65)))
+                    extra=await asyncio.wait_for(enrich_candidates(sources,candidates),timeout=min(14,max(1,deadline-time.monotonic()-verify_budget)))
                     # callback returns originals + extra. Preserve original IDs exactly.
                     combined=unique_sources(sources+[{'title':text(x.get('title'),200),'url':safe_url(x.get('url')),'content':text(x.get('content'),1800),'page_content':''} for x in extra if isinstance(x,dict) and safe_url(x.get('url'))])[:MAX_SOURCES]
                     first=len(sources)+1;sources=combined
                     # Bounded deterministic recovery always sees new links; optional AI only if time remains.
                     for i in range(first,len(sources)+1,2):
-                        if deadline-time.monotonic()<65:break
-                        await batch(list(range(i,min(i+2,len(sources)+1))),stop_at=deadline-65)
+                        if deadline-time.monotonic()<verify_budget:break
+                        await batch(list(range(i,min(i+2,len(sources)+1))),stop_at=deadline-verify_budget)
                     prepared=prepare()
                 except Exception as e:log.warning('TBM282 contact enrichment error=%s',type(e).__name__)
         await progress(f'Вторая проверка: до {sum(r[5]!=REJECT for r in prepared[0])} кандидатов в доступном временном бюджете…')
-        verification=await review_records(task,prepared[0],verify,min(deadline,time.monotonic()+80))
+        verification=await review_records(task,prepared[0],verify,min(deadline,time.monotonic()+verify_budget))
         verification['screened']=len(prepared[0])
         if verification['unreviewed']:deadline_hit=deadline_hit or time.monotonic()>=deadline-2
     plan=make_report(task,sources,records,failures,dropped,attempted,retried,deadline_hit,generic,prepared,verification)
